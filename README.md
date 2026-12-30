@@ -9,7 +9,7 @@
 
 Negam watches process, file, network and registry activity through the operating system's own tracing facilities (eBPF on Linux, ETW on Windows). It applies a short list of readable behavioural rules and writes alerts as JSON Lines that you can forward to the SIEM you already run. It sends nothing to any vendor or cloud service.
 
-> **Status: alpha.** Negam has unit tests, regression tests, a benchmark harness, and a live-validated Linux eBPF collector (Debian 12 / Linux 6.1, 13 hooks, `R001`–`R009` verified with `dropped=0`), but it has **not yet been validated on production systems**. Long-term false-positive rates are unmeasured. Don't rely on it as your only protection.
+> **Status: alpha.** Negam has unit tests, regression tests, a benchmark harness, and a live-validated Linux eBPF collector (Debian 12 / Linux 6.1, 13 hooks, `R001`–`R008` verified with `dropped=0`), but it has **not yet been validated on production systems**. Long-term false-positive rates are unmeasured. Don't rely on it as your only protection.
 
 ---
 

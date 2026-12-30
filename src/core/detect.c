@@ -513,6 +513,7 @@ bool negam_detect_eval(negam_detect_t *det, const negam_event_t *evt, negam_aler
          */
         bool is_reused_or_new = (!proc->alive || proc->exe_hash == 0 ||
                                  (evt->flags & NEGAM_FLAG_NEW_PROC) != 0);
+        uint32_t prev_ppid = proc->ppid; /* parent known from fork/seed, before this exec */
         if (is_reused_or_new) {
             memset(proc, 0, sizeof(*proc));
             proc->pid = evt->pid;
@@ -532,9 +533,10 @@ bool negam_detect_eval(negam_detect_t *det, const negam_event_t *evt, negam_aler
 
         negam_proc_t *parent = negam_proc_table_find(&det->procs, evt->ppid);
         if (parent) {
-            /* Preserve original parent name if already set via fork before reparenting to init */
+            /* Keep the original parent name when the process was reparented between fork and
+             * exec: to PID 1, or to a subreaper (systemd --user, container init, tini). */
             bool reparented_keep = (!is_reused_or_new && proc->parent_name[0] != '\0' &&
-                                    evt->ppid == 1u);
+                                    prev_ppid != 0u && prev_ppid != evt->ppid);
             if (!reparented_keep) {
                 proc->parent_exe_hash = parent->exe_hash;
                 memcpy(proc->parent_name, parent->exe_name, NEGAM_PROC_NAME_CAP);

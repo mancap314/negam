@@ -382,7 +382,21 @@ int main(void) {
         CHECK(fired == false);
     }
 
+    /* 25. Regression: reparenting to a subreaper (systemd --user, not PID 1) between fork
+     *     and exec keeps the original parent name */
+    negam_detect_seed_proc(&det, 986, 1, "/usr/lib/systemd/systemd", t + 3999000);
+    e = make_evt(t + 4000000, NEGAM_EVT_PROC_EXEC, 760, 986, "/usr/local/sbin/nginx");
+    CHECK(negam_detect_eval(&det, &e, &alert) == false);
+    e = make_evt(t + 4001000, NEGAM_EVT_PROC_FORK, 761, 760, NULL);
+    CHECK(negam_detect_eval(&det, &e, &alert) == false);
+    e = make_evt(t + 4002000, NEGAM_EVT_PROC_EXIT, 760, 986, "/usr/local/sbin/nginx");
+    CHECK(negam_detect_eval(&det, &e, &alert) == false);
+    e = make_evt(t + 4003000, NEGAM_EVT_PROC_EXEC, 761, 986, "/usr/bin/sh");
+    CHECK(negam_detect_eval(&det, &e, &alert) == true);
+    CHECK(alert.rule_id == NEGAM_RULE_WEBSHELL_SPAWN);
+    CHECK(strcmp(alert.parent_name, "nginx") == 0);
+
     negam_detect_destroy(&det);
-    printf("[test_detect] PASS (all 24 tests verified)\n");
+    printf("[test_detect] PASS (all 25 tests verified)\n");
     return 0;
 }
