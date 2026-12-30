@@ -1,0 +1,33 @@
+# Negam Lightweight IDS Configuration Example
+# Pass with: negam --mode etw --cfg negam.conf
+
+# Sliding window duration (seconds)
+window_sec = 10
+
+# Suppress duplicate (pid, rule) alerts within this window (seconds)
+alert_cooldown_sec = 5
+
+# Ransomware thresholds (per PID within window_sec)
+ransomware_ops_thresh = 40
+ransomware_del_thresh = 15
+
+# Outbound data exfiltration threshold (MiB per PID within window_sec)
+exfil_mb_thresh = 10
+
+# Outbound unique destination fan-out threshold (per PID within window_sec)
+scan_fanout_thresh = 16
+
+# Streaming C2 beaconing thresholds (Welford interval jitter)
+beacon_min_samples = 8
+beacon_max_cv = 0.15
+
+# Coordinated multi-PID destructive file burst threshold (Count-Min Sketch)
+host_burst_thresh = 120
+
+# Active containment: suspend PID on CRITICAL alerts (true/false)
+enable_containment = false
+
+# Allowlist benign high-volume binaries (prefer full paths; R001 & R004 are never allowlisted)
+# allow_exe = /usr/bin/rsync
+# allow_exe = C:\Windows\System32\robocopy.exe
+# allow_exe = /usr/local/bin/restic

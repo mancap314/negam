@@ -1,0 +1,13 @@
+build/
+test-results/
+*.o
+*.obj
+*.exe
+*.a
+*.lib
+*.jsonl
+vmlinux.h
+.vscode/
+.idea/
+
+test-results/
