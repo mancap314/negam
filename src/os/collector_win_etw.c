@@ -94,6 +94,7 @@ typedef struct {
     uint64_t reg_cache_misses;
     uint64_t conn_retries;
     uint64_t connid_fallbacks;
+    uint64_t smb_accepts;
     int stats_printed;
 } etw_ctx_t;
 
@@ -532,6 +533,24 @@ static void WINAPI etw_event_callback(PEVENT_RECORD record) {
                 negam_event_set_detail(&evt, "etw:file_op", 11);
             }
         }
+    } else if (guid_eq(prov, &GUID_KERNEL_NETWORK) && (eid == 15 || eid == 31)) {
+        /* Accepted inbound TCP (15 = IPv4, 31 = IPv6): local = saddr:sport, remote = daddr.
+         * Only SMB (445/139) is forwarded: it arms R011's System-drop check. */
+        uint16_t raw_sport = 0;
+        if (!tdh_read_prop(record, L"sport", &raw_sport, sizeof(raw_sport), NULL)) {
+            return;
+        }
+        uint16_t lport = ntohs(raw_sport);
+        if (lport != 445u && lport != 139u) {
+            return;
+        }
+        bool v6 = (eid == 31);
+        tdh_read_prop(record, L"daddr", evt.dst_ip, v6 ? 16 : 4, NULL);
+        evt.type = NEGAM_EVT_NET_ACCEPT;
+        evt.dst_port = lport;
+        evt.flags = NEGAM_FLAG_INBOUND | (v6 ? NEGAM_FLAG_IPV6 : 0);
+        ctx->smb_accepts++;
+        negam_event_set_detail(&evt, "etw:smb_accept", 14);
     } else if (guid_eq(prov, &GUID_KERNEL_NETWORK)) {
         bool is_v6 = (eid == 26 || eid == 28 || eid == 29 || eid == 32);
         bool is_disconnect = (eid == 13 || eid == 29);
@@ -833,12 +852,14 @@ static void etw_stop(negam_collector_t *self) {
         fprintf(stderr,
                 "[negam:etw] unresolved FileObject misses=%llu, paging writes skipped=%llu, "
                 "unresolved registry keys=%llu, SYN-retry connects=%llu, "
-                "connid fallbacks=%llu, ignored inbound/unmatched sends=%llu\n",
+                "connid fallbacks=%llu, inbound SMB accepts=%llu, "
+                "ignored inbound/unmatched sends=%llu\n",
                 (unsigned long long)ctx->file_cache_misses,
                 (unsigned long long)ctx->paging_writes_skipped,
                 (unsigned long long)ctx->reg_cache_misses,
                 (unsigned long long)ctx->conn_retries,
                 (unsigned long long)ctx->connid_fallbacks,
+                (unsigned long long)ctx->smb_accepts,
                 (unsigned long long)ctx->unmatched_sends);
     }
 }

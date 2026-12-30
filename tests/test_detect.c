@@ -329,7 +329,36 @@ int main(void) {
         CHECK(fired == false);
     }
 
+    /* 23. Regression: System (PID 4) writing an .exe is R011 only after inbound SMB from
+     *     another host; a local copy without SMB is not. */
+    {
+        const char *drop = "C:\\Windows\\Temp\\psexesvc.exe";
+        uint64_t t23 = t + 3000000;
+        e = make_evt(t23, NEGAM_EVT_FILE_WRITE, 4, 0, drop);
+        CHECK(negam_detect_eval(&det, &e, &alert) == false); /* no SMB yet */
+
+        /* Loopback SMB does not arm it */
+        e = make_evt(t23 + 1000, NEGAM_EVT_NET_ACCEPT, 4, 0, "etw:smb_accept");
+        e.dst_ip[0] = 127; e.dst_ip[3] = 1; e.dst_port = 445;
+        CHECK(negam_detect_eval(&det, &e, &alert) == false);
+        e = make_evt(t23 + 2000, NEGAM_EVT_FILE_WRITE, 4, 0, "C:\\Windows\\Temp\\b.exe");
+        CHECK(negam_detect_eval(&det, &e, &alert) == false);
+
+        /* Inbound SMB from 10.0.0.5, then System writes an executable: R011 */
+        e = make_evt(t23 + 3000, NEGAM_EVT_NET_ACCEPT, 4, 0, "etw:smb_accept");
+        e.dst_ip[0] = 10; e.dst_ip[3] = 5; e.dst_port = 445;
+        CHECK(negam_detect_eval(&det, &e, &alert) == false);
+        e = make_evt(t23 + 4000, NEGAM_EVT_FILE_WRITE, 4, 0, "C:\\Windows\\Temp\\c.exe");
+        CHECK(negam_detect_eval(&det, &e, &alert) == true);
+        CHECK(alert.rule_id == NEGAM_RULE_LATERAL_SMB);
+
+        /* More than 5 minutes after the last SMB connection: not R011 */
+        e = make_evt(t23 + 3000 + NEGAM_SMB_INBOUND_WINDOW_NS + 1000000, NEGAM_EVT_FILE_WRITE, 4, 0,
+                     "C:\\Windows\\Temp\\d.exe");
+        CHECK(negam_detect_eval(&det, &e, &alert) == false);
+    }
+
     negam_detect_destroy(&det);
-    printf("[test_detect] PASS (all 22 tests verified)\n");
+    printf("[test_detect] PASS (all 23 tests verified)\n");
     return 0;
 }

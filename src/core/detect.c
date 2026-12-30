@@ -461,6 +461,15 @@ bool negam_detect_eval(negam_detect_t *det, const negam_event_t *evt, negam_aler
         return false;
     }
 
+    /* Inbound SMB from another host arms R011's System-drop check for a few minutes */
+    if (evt->type == NEGAM_EVT_NET_ACCEPT) {
+        if ((evt->dst_port == 445u || evt->dst_port == 139u) &&
+            !is_loopback_ip(evt->dst_ip, (evt->flags & NEGAM_FLAG_IPV6) != 0)) {
+            det->last_smb_inbound_ns = evt->ts_ns;
+        }
+        return false;
+    }
+
     negam_proc_t *proc = negam_proc_table_get_or_create(&det->procs, evt->pid, evt->ts_ns);
     if (!proc) {
         return false;
@@ -664,8 +673,13 @@ bool negam_detect_eval(negam_detect_t *det, const negam_event_t *evt, negam_aler
                               NEGAM_SEV_CRITICAL, 80, false, out_alert);
         }
 
+        /* SMB-server writes appear as PID 4 with a local path. Local copies can too, so
+         * require an inbound SMB connection from another host within the last 5 minutes. */
+        bool smb_recent = det->last_smb_inbound_ns != 0 &&
+                          evt->ts_ns >= det->last_smb_inbound_ns &&
+                          evt->ts_ns - det->last_smb_inbound_ns <= NEGAM_SMB_INBOUND_WINDOW_NS;
         if (is_smb_admin_share(evt->detail, dlen) ||
-            (evt->pid == 4u && evt->type == NEGAM_EVT_FILE_WRITE &&
+            (evt->pid == 4u && evt->type == NEGAM_EVT_FILE_WRITE && smb_recent &&
              is_executable_ext(evt->detail, dlen))) {
             return emit_alert(det, proc, evt, NEGAM_RULE_LATERAL_SMB, "R011_LATERAL_SMB",
                               "Remote SMB admin-share or System payload drop detected",

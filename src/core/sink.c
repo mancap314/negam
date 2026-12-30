@@ -15,6 +15,7 @@ const char *negam_evt_type_name(uint16_t type) {
     case NEGAM_EVT_PERSIST_WRITE: return "persist_write";
     case NEGAM_EVT_REG_WRITE:     return "reg_write";
     case NEGAM_EVT_PROC_FORK:     return "proc_fork";
+    case NEGAM_EVT_NET_ACCEPT:    return "net_accept";
     default:                      return "none";
     }
 }

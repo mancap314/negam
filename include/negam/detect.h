@@ -81,7 +81,11 @@ typedef struct {
     uint64_t alerts_emitted;
     uint64_t alerts_suppressed;
     uint64_t processes_contained;
+    uint64_t last_smb_inbound_ns; /* last inbound SMB connection from another host (0 = never) */
 } negam_detect_t;
+
+/* R011's "System writes an executable" part only fires this soon after inbound SMB */
+#define NEGAM_SMB_INBOUND_WINDOW_NS (300ULL * 1000000000ULL)
 
 void negam_detect_default_cfg(negam_detect_cfg_t *cfg);
 int negam_detect_init(negam_detect_t *det, const negam_detect_cfg_t *cfg);

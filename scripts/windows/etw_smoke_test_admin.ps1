@@ -19,6 +19,8 @@
               (ports -ScanBasePort..+39; ETW only logs completed connects)
       - R008  one process connects to the first listener every 2 s, 10 times
       - R007  (filtered) 30 unanswered SYNs to 192.0.2.1 (TEST-NET-1), seen via SYN retries
+      - R011  copies an .exe through a temporary SMB share on this PC's LAN IP (removed after);
+              also checks that the earlier LOCAL .exe copies did not raise R011
       - R010  runs "netsh interface show interface" (read-only)
       - IPv6  one TCP connect to an IPv6 host (skipped if no IPv6 route)
       - R006  OPTIONAL: uploads 12 MiB of random data to -UploadUrl (a server YOU control)
@@ -233,6 +235,30 @@ Start-Sleep -Seconds 4
 foreach ($c in $cs) { $c.Close() }
 '@
 
+    # ------------------------------------------------------------ R011: executable dropped over SMB
+    # Runs LAST: R011's System-write check is armed for 5 minutes after inbound SMB, and the
+    # local copies made by earlier tests (w3wp.exe, negam-tmpnet.exe) must NOT alert.
+    # A temporary share on a Temp folder is used, because local accounts are usually
+    # refused on C$ over the network (remote UAC).
+    $SmbShare = "NegamSmoke$Stamp"
+    $SmbDir   = Join-Path $WorkDir "smb"
+    $SmbOk    = $false
+    if ($LanIp) {
+        try {
+            New-Item -ItemType Directory -Force -Path $SmbDir | Out-Null
+            New-SmbShare -Name $SmbShare -Path $SmbDir -FullAccess "Everyone" -ErrorAction Stop | Out-Null
+            $SmbOk = $true
+        } catch {
+            Add-Result "R011_LATERAL_SMB (SMB drop)" "SKIP" "could not create a temporary SMB share: $($_.Exception.Message)"
+        }
+    }
+    if ($SmbOk) {
+        Write-Host "R011: copy an .exe to \\$LanIp\$SmbShare (written locally by System)"
+        Start-Snippet -Script "Copy-Item '$PsExe' '\\$LanIp\$SmbShare\negam-r011.exe'; Start-Sleep -Seconds 1" | Out-Null
+        Start-Sleep -Seconds 2
+        Remove-SmbShare -Name $SmbShare -Force -ErrorAction SilentlyContinue
+    }
+
     # ------------------------------------------------------------ Wait for negam to finish
     $remaining = $Duration - [int]((Get-Date) - $negam.StartTime).TotalSeconds
     Write-Host "`nAll actions done. Waiting ~$([Math]::Max($remaining,0)) s for negam to finish..."
@@ -244,6 +270,7 @@ foreach ($c in $cs) { $c.Close() }
 }
 finally {
     Remove-ItemProperty -Path $RunKey -Name $RunVal -ErrorAction SilentlyContinue
+    if ($SmbShare) { Remove-SmbShare -Name $SmbShare -Force -ErrorAction SilentlyContinue }
     if ($negam -and -not $negam.HasExited) {
         Stop-Process -Id $negam.Id -Force -ErrorAction SilentlyContinue
         & logman stop NegamRealtimeETW -ets 2>$null | Out-Null
@@ -282,6 +309,15 @@ if ($r7) { Test-Alert "R007_NET_SCAN" @("R007_NET_SCAN") { $_.pid -eq $r7.Id } "
 if ($r8) { Test-Alert "R008_C2_BEACON" @("R008_C2_BEACON") { $_.pid -eq $r8.Id } "no R008 for 2 s beacon" }
 Test-Alert "R007_NET_SCAN (filtered ports, SYN retry)" @("R007_NET_SCAN") { $_.pid -eq $r7f.Id } "no R007 for 30 unanswered SYNs (check 'SYN-retry connects' in stderr)"
 Test-Alert "R010_LOLBIN_ABUSE" @("R010_LOLBIN_ABUSE") { $_.exe -eq "netsh.exe" } "no R010 for netsh.exe"
+if ($SmbOk) {
+    Test-Alert "R011_LATERAL_SMB (SMB drop)" @("R011_LATERAL_SMB") { $_.pid -eq 4 -and $_.detail -match 'negam-r011' } "no R011 for System writing negam-r011.exe (check 'inbound SMB accepts' in stderr)"
+}
+$localR011 = @($alerts | Where-Object { $_.rule -eq "R011_LATERAL_SMB" -and $_.pid -eq 4 -and $_.detail -notmatch 'negam-r011' })
+if ($localR011.Count -eq 0) {
+    Add-Result "R011 no alert on local copies" "PASS" "no System R011 for the w3wp.exe / negam-tmpnet.exe copies"
+} else {
+    Add-Result "R011 no alert on local copies" "FAIL" ("{0} System R011 alert(s), first: {1}" -f $localR011.Count, $localR011[0].detail)
+}
 if ($UploadUrl -ne "") {
     Test-Alert "R006_EXFIL_SPIKE" @("R006_EXFIL_SPIKE") { $_.exe -eq "curl.exe" } "no R006 for 12 MiB upload"
 }

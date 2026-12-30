@@ -16,7 +16,10 @@ typedef enum {
     NEGAM_EVT_NET_SEND = 7,
     NEGAM_EVT_PERSIST_WRITE = 8,
     NEGAM_EVT_REG_WRITE = 9,
-    NEGAM_EVT_PROC_FORK = 10
+    NEGAM_EVT_PROC_FORK = 10,
+    /* Inbound connection accepted on an SMB port (Windows). dst_ip = remote peer,
+     * dst_port = LOCAL service port (445/139). */
+    NEGAM_EVT_NET_ACCEPT = 11
 } negam_evt_type_t;
 
 enum {
