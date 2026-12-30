@@ -14,7 +14,8 @@
       - R003  writes, then deletes, a value under HKCU\...\CurrentVersion\Run
               (pointing to a non-existent file)
       - R004  runs "vssadmin list shadows" (read-only)
-      - R005  creates 30 files in a temp folder and renames them to *.locked
+      - R005  creates 30 .txt files in a folder under your user profile (R005 ignores
+              AppData, so not %TEMP%) and renames them to *.txt.locked (expects CRITICAL)
       - R007  one process makes TCP connects to 40 local listeners on this PC's LAN IPv4
               (ports -ScanBasePort..+39; ETW only logs completed connects)
       - R008  one process connects to the first listener every 2 s, 10 times
@@ -141,7 +142,7 @@ try {
 
     # ------------------------------------------------------------ R005: rename burst
     Write-Host "R005: create 30 files, rename them to *.locked"
-    $r5 = Join-Path $WorkDir "r005"
+    $r5 = Join-Path $env:USERPROFILE "negam-smoke-r005-$Stamp"
     New-Item -ItemType Directory -Force -Path $r5 | Out-Null
     1..30 | ForEach-Object { Set-Content -Path (Join-Path $r5 "doc$_.txt") -Value "negam smoke test $_" }
     Start-Sleep -Seconds 1
@@ -276,6 +277,7 @@ finally {
         & logman stop NegamRealtimeETW -ets 2>$null | Out-Null
     }
     Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
+    if ($r5) { Remove-Item -Recurse -Force $r5 -ErrorAction SilentlyContinue }
 }
 
 # ---------------------------------------------------------------- Analyse
@@ -304,13 +306,13 @@ if (-not $SkipInternet) {
 }
 Test-Alert "R003_PERSISTENCE (registry)" @("R003_PERSISTENCE") { $_.detail -match $RunVal -or $_.detail -match 'currentversion\\run' } "no R003 for the Run key write"
 Test-Alert "R004_CRED_BACKUP" @("R004_CRED_BACKUP") { $_.exe -eq "vssadmin.exe" } "no R004 for vssadmin.exe"
-Test-Alert "R005_RANSOMWARE" @("R005_RANSOMWARE") { $_.pid -eq $r5p.Id } "no R005 for the rename process"
+Test-Alert "R005_RANSOMWARE (CRITICAL)" @("R005_RANSOMWARE") { $_.pid -eq $r5p.Id -and $_.severity -eq "CRITICAL" } "no CRITICAL R005 for the rename process"
 if ($r7) { Test-Alert "R007_NET_SCAN" @("R007_NET_SCAN") { $_.pid -eq $r7.Id } "no R007 for 40-port fan-out" }
 if ($r8) { Test-Alert "R008_C2_BEACON" @("R008_C2_BEACON") { $_.pid -eq $r8.Id } "no R008 for 2 s beacon" }
 Test-Alert "R007_NET_SCAN (filtered ports, SYN retry)" @("R007_NET_SCAN") { $_.pid -eq $r7f.Id } "no R007 for 30 unanswered SYNs (check 'SYN-retry connects' in stderr)"
 Test-Alert "R010_LOLBIN_ABUSE" @("R010_LOLBIN_ABUSE") { $_.exe -eq "netsh.exe" } "no R010 for netsh.exe"
 if ($SmbOk) {
-    Test-Alert "R011_LATERAL_SMB (SMB drop)" @("R011_LATERAL_SMB") { $_.pid -eq 4 -and $_.detail -match 'negam-r011' } "no R011 for System writing negam-r011.exe (check 'inbound SMB accepts' in stderr)"
+    Test-Alert "R011_LATERAL_SMB (SMB drop)" @("R011_LATERAL_SMB") { $_.pid -eq 4 -and $_.detail -match 'negam-r011' -and $_.detail -notmatch 'Mup' } "no R011 for System writing negam-r011.exe (check 'inbound SMB accepts' in stderr)"
 }
 $localR011 = @($alerts | Where-Object { $_.rule -eq "R011_LATERAL_SMB" -and $_.pid -eq 4 -and $_.detail -notmatch 'negam-r011' })
 if ($localR011.Count -eq 0) {
@@ -338,7 +340,8 @@ $renameCount  = @(Select-String -Path $OutFile -Pattern '"type":"file_rename"').
 
 # Background noise: alerts NOT caused by this script (possible false positives)
 $known = @("w3wp.exe", "cmd.exe", "negam-tmpnet.exe", "vssadmin.exe", "netsh.exe", "curl.exe")
-$noise = @($alerts | Where-Object { $known -notcontains $_.exe -and $_.exe -ne "powershell.exe" })
+$noise = @($alerts | Where-Object { $known -notcontains $_.exe -and $_.exe -ne "powershell.exe" -and
+                                     -not ($_.rule -eq "R011_LATERAL_SMB" -and $_.pid -eq 4 -and $_.detail -match 'negam-r011') })
 
 $stderrText = Get-Content $ErrFile -Raw
 

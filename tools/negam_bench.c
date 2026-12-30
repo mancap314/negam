@@ -124,7 +124,7 @@ static void run_scenario(int id, const negam_detect_cfg_t *cfg, bench_result_t *
         res->expect_rule = NEGAM_RULE_RANSOMWARE_BURST;
         for (uint32_t i = 0; i < 50; ++i) {
             char fname[64];
-            snprintf(fname, sizeof(fname), "/srv/docs/file_%u.akira", i);
+            snprintf(fname, sizeof(fname), "/srv/docs/file_%u.docx.akira", i);
             e = mk_evt(t + (uint64_t)i * 5000000ULL, NEGAM_EVT_FILE_RENAME, 500, 1, fname);
             eval_step(&det, &e, t, i + 1, res);
         }
@@ -185,7 +185,7 @@ static void run_scenario(int id, const negam_detect_cfg_t *cfg, bench_result_t *
             for (uint32_t k = 0; k < 7; ++k) {
                 uint32_t step = p * 7 + k + 1;
                 e = mk_evt(t + (uint64_t)step * 2000000ULL, NEGAM_EVT_FILE_RENAME, 900 + p, 1,
-                           "/srv/share/doc.enc");
+                           "/srv/share/doc.xlsx.enc");
                 eval_step(&det, &e, t, step, res);
             }
         }

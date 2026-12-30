@@ -25,7 +25,11 @@ uint64_t negam_clock_monotonic_ns(void) {
     }
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    return (uint64_t)((now.QuadPart * 1000000000ULL) / (uint64_t)freq.QuadPart);
+    /* Split into whole seconds and remainder: counter * 1e9 overflows 64 bits after
+     * ~30 minutes of uptime at a 10 MHz counter, making the clock wrap back to ~0. */
+    uint64_t f = (uint64_t)freq.QuadPart;
+    uint64_t c = (uint64_t)now.QuadPart;
+    return (c / f) * 1000000000ULL + ((c % f) * 1000000000ULL) / f;
 }
 
 uint64_t negam_clock_realtime_ns(void) {

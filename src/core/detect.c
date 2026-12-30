@@ -168,6 +168,138 @@ static bool is_cache_path(const char *p, size_t len) {
            contains_icase(p, len, "/run/udev/");
 }
 
+static bool ends_with_icase(const char *s, size_t len, const char *suffix);
+
+/* A path component starting with '.' (".git", ".config", ".grok", hidden files), except
+ * "." and ".." themselves: tool and application state, not user documents. */
+static bool has_dot_component(const char *p, size_t len) {
+    for (size_t i = 0; i + 2 < len; ++i) {
+        if ((p[i] == '/' || p[i] == '\\') && p[i + 1] == '.' &&
+            p[i + 2] != '/' && p[i + 2] != '\\' && p[i + 2] != '.') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* OS, installed programs and application state: churn there is software maintaining itself
+ * (updates, settings, databases, package managers), not user documents being encrypted. */
+static bool is_app_state_path(const char *p, size_t len) {
+    return contains_icase(p, len, "\\appdata\\") || contains_icase(p, len, "\\programdata\\") ||
+           contains_icase(p, len, "\\windows\\") || contains_icase(p, len, "\\program files") ||
+           contains_icase(p, len, "\\$recycle.bin\\") || contains_icase(p, len, "\\$extend") ||
+           contains_icase(p, len, "\\system volume information\\") ||
+           contains_icase(p, len, "\\node_modules\\") || contains_icase(p, len, "\\site-packages\\") ||
+           contains_icase(p, len, "/proc/") || contains_icase(p, len, "/sys/") ||
+           contains_icase(p, len, "/usr/") || contains_icase(p, len, "/run/") ||
+           contains_icase(p, len, "/etc/") || contains_icase(p, len, "/boot/") ||
+           contains_icase(p, len, "/snap/") || contains_icase(p, len, "/var/cache/") ||
+           contains_icase(p, len, "/var/log/") || contains_icase(p, len, "/var/lib/docker/") ||
+           contains_icase(p, len, "/var/lib/containerd/") || contains_icase(p, len, "/var/lib/apt/") ||
+           contains_icase(p, len, "/var/lib/dpkg/") || contains_icase(p, len, "/var/lib/flatpak/") ||
+           contains_icase(p, len, "/var/lib/snapd/") || contains_icase(p, len, "/node_modules/") ||
+           contains_icase(p, len, "/site-packages/") || has_dot_component(p, len);
+}
+
+static bool ext_in(const char *ext, const char *const *list, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        if (strcmp(ext, list[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* File types ransomware goes after: documents, pictures, media, archives, databases, disk images */
+static bool is_user_ext(const char *ext) {
+    static const char *const k[] = {
+        "doc", "docx", "docm", "xls", "xlsx", "xlsm", "xlsb", "ppt", "pptx", "pptm", "odt", "ods",
+        "odp", "odg", "rtf", "pdf", "txt", "csv", "one", "vsdx", "pages", "numbers", "key",
+        "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "heic", "webp", "psd", "ai", "raw", "cr2",
+        "nef", "dng", "mp3", "wav", "flac", "m4a", "mp4", "mov", "avi", "mkv", "wmv",
+        "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "iso",
+        "sql", "sqlite", "db", "mdb", "accdb", "kdbx", "bak", "pst", "eml", "msg", "dwg", "dxf",
+        "vmdk", "vhd", "vhdx", "qcow2", "vdi"};
+    return ext_in(ext, k, sizeof(k) / sizeof(k[0]));
+}
+
+/* Second extensions that tools legitimately append: downloads, temp/atomic saves, sidecars */
+static bool is_benign_appended_ext(const char *ext) {
+    static const char *const k[] = {
+        "tmp", "temp", "part", "partial", "crdownload", "download", "opdownload", "old", "orig",
+        "new", "swp", "swx", "lock", "lck", "lnk", "url", "log", "sav", "backup", "cache", "json",
+        "xmp", "aae", "thm", "md5", "sha1", "sha256", "sig", "asc", "meta", "info", "import"};
+    return ext_in(ext, k, sizeof(k) / sizeof(k[0]));
+}
+
+/* Lowercased extension of the last path component ending at 'end' (empty if none) */
+static void ext_before(const char *p, size_t end, char *out, size_t cap, size_t *dot_pos) {
+    out[0] = '\0';
+    *dot_pos = end;
+    for (size_t i = end; i > 0; --i) {
+        char c = p[i - 1];
+        if (c == '/' || c == '\\') {
+            return;
+        }
+        if (c == '.') {
+            size_t n = end - i;
+            if (n == 0 || n >= cap) {
+                return;
+            }
+            for (size_t j = 0; j < n; ++j) {
+                out[j] = ascii_lower(p[i + j]);
+            }
+            out[n] = '\0';
+            *dot_pos = i - 1;
+            return;
+        }
+    }
+}
+
+static bool has_user_ext(const char *p, size_t len) {
+    char ext[16];
+    size_t dot;
+    ext_before(p, len, ext, sizeof(ext), &dot);
+    return ext[0] != '\0' && is_user_ext(ext);
+}
+
+/* "report.pdf.locked": a document extension followed by an unknown extra one, the typical
+ * result of ransomware renaming or rewriting a file. */
+static bool is_appended_ext(const char *p, size_t len) {
+    char outer[24];
+    char inner[16];
+    size_t dot;
+    size_t inner_dot;
+    ext_before(p, len, outer, sizeof(outer), &dot);
+    if (outer[0] == '\0' || dot == len || is_user_ext(outer) || is_benign_appended_ext(outer)) {
+        return false;
+    }
+    bool digits = true;
+    for (const char *c = outer; *c; ++c) {
+        if (!isdigit((unsigned char)*c)) {
+            digits = false;
+            break;
+        }
+    }
+    if (digits) { /* log rotation: data.csv.1 */
+        return false;
+    }
+    ext_before(p, dot, inner, sizeof(inner), &inner_dot);
+    return inner[0] != '\0' && is_user_ext(inner);
+}
+
+/* Windows Error Reporting writing a crash dump of a crashed program: WerFault.exe from the
+ * system directory (renamed copies don't match) writing *.dmp under a \WER\ folder. */
+static bool is_wer_crash_dump(const negam_proc_t *proc, const char *p, size_t len) {
+    if (!contains_icase(p, len, "\\wer\\") || !ends_with_icase(p, len, ".dmp")) {
+        return false;
+    }
+    static const char k32[] = "C:\\Windows\\System32\\WerFault.exe";
+    static const char k64[] = "C:\\Windows\\SysWOW64\\WerFault.exe";
+    return proc->exe_hash == negam_hash_path(k32, sizeof(k32) - 1, 1) ||
+           proc->exe_hash == negam_hash_path(k64, sizeof(k64) - 1, 1);
+}
+
 static bool is_os_service_manager(const char *exe_name) {
     return base_eq(exe_name, "services.exe") || base_eq(exe_name, "svchost.exe") ||
            base_eq(exe_name, "tiworker.exe") || base_eq(exe_name, "msiexec.exe") ||
@@ -207,6 +339,12 @@ static bool is_smb_admin_share(const char *p, size_t len) {
            contains_icase(p, len, "/c$") || contains_icase(p, len, "/admin$");
 }
 
+/* A file on another host, written through this host's SMB client (MUP redirector or UNC) */
+static bool is_remote_path(const char *p, size_t len) {
+    return contains_icase(p, len, "\\device\\mup\\") ||
+           (len > 2 && p[0] == '\\' && p[1] == '\\' && p[2] != '?' && p[2] != '.');
+}
+
 static bool is_cred_or_backup_target(const char *p, size_t len, const char *base) {
     if (base_eq(base, "vssadmin.exe") || base_eq(base, "wbadmin.exe") ||
         base_eq(base, "bcdedit.exe") || base_eq(base, "mimikatz.exe")) {
@@ -230,6 +368,12 @@ uint16_t negam_classify_path_flags(const char *path, size_t len) {
     }
     if (is_cache_path(path, len)) {
         flags |= NEGAM_FLAG_CACHE_PATH;
+    }
+    if (is_app_state_path(path, len)) {
+        flags |= NEGAM_FLAG_APP_PATH;
+    }
+    if (is_remote_path(path, len)) {
+        flags |= NEGAM_FLAG_REMOTE_PATH;
     }
     char base[NEGAM_PROC_NAME_CAP];
     extract_basename(path, len, base, sizeof(base));
@@ -257,7 +401,7 @@ static uint64_t mix64(uint64_t x) {
 }
 
 static bool should_suppress_alert(negam_detect_t *det, uint32_t pid, uint16_t rule_id,
-                                  uint64_t now_ns) {
+                                  uint16_t sev, uint64_t now_ns) {
     /* Host-wide rules (R009) use a single host-wide cooldown (pid = 0) */
     uint32_t key_pid = (rule_id == NEGAM_RULE_HOST_BURST) ? 0u : pid;
     uint32_t base = ((key_pid * 2654435761u) ^ ((uint32_t)rule_id * 2246822519u)) &
@@ -275,12 +419,14 @@ static bool should_suppress_alert(negam_detect_t *det, uint32_t pid, uint16_t ru
             continue;
         }
         if (e->pid == key_pid && e->rule_id == rule_id) {
+            /* Within the cooldown, only an escalation (higher severity) gets through */
             if (now_ns >= e->last_ts_ns &&
-                (now_ns - e->last_ts_ns) < det->cfg.alert_cooldown_ns) {
+                (now_ns - e->last_ts_ns) < det->cfg.alert_cooldown_ns && sev <= e->last_sev) {
                 det->alerts_suppressed++;
                 return true;
             }
             e->last_ts_ns = now_ns;
+            e->last_sev = sev;
             return false;
         }
         if (e->last_ts_ns < oldest->last_ts_ns) {
@@ -291,6 +437,7 @@ static bool should_suppress_alert(negam_detect_t *det, uint32_t pid, uint16_t ru
     negam_dedup_entry_t *dst = empty ? empty : oldest;
     dst->pid = key_pid;
     dst->rule_id = rule_id;
+    dst->last_sev = sev;
     dst->last_ts_ns = now_ns;
     return false;
 }
@@ -319,7 +466,7 @@ static bool emit_alert(negam_detect_t *det, negam_proc_t *proc, const negam_even
     if (proc) {
         proc->risk_score += risk_delta;
     }
-    if (should_suppress_alert(det, evt->pid, (uint16_t)rule_id, evt->ts_ns)) {
+    if (should_suppress_alert(det, evt->pid, (uint16_t)rule_id, (uint16_t)sev, evt->ts_ns)) {
         return false;
     }
 
@@ -362,7 +509,7 @@ void negam_detect_default_cfg(negam_detect_cfg_t *cfg) {
     }
     memset(cfg, 0, sizeof(*cfg));
     cfg->window_ns = 10ULL * 1000000000ULL;
-    cfg->alert_cooldown_ns = 5ULL * 1000000000ULL;
+    cfg->alert_cooldown_ns = 600ULL * 1000000000ULL;
     cfg->ransomware_ops_thresh = 40u;
     cfg->ransomware_del_thresh = 15u;
     cfg->exfil_bytes_thresh = 10ULL * 1024ULL * 1024ULL; /* 10 MiB / 10s */
@@ -624,51 +771,73 @@ bool negam_detect_eval(negam_detect_t *det, const negam_event_t *evt, negam_aler
         evt->type == NEGAM_EVT_FILE_DELETE) {
         uint64_t fhash = evt->path_hash ? evt->path_hash : negam_hash64(evt->detail, dlen);
 
+        /* R005/R009 only count user files: caches, OS, program and app-state folders
+         * (AppData, ProgramData, dot-directories, /usr, ...) are software churn. */
         bool in_cache = (evt->flags & NEGAM_FLAG_CACHE_PATH) || is_cache_path(evt->detail, dlen);
+        bool has_dir = memchr(evt->detail, '/', dlen) || memchr(evt->detail, '\\', dlen);
+        bool user_loc = has_dir && !in_cache && !(evt->flags & NEGAM_FLAG_APP_PATH) &&
+                        !is_app_state_path(evt->detail, dlen); /* unresolved paths don't count */
+        bool appended = user_loc && is_appended_ext(evt->detail, dlen);
+        bool is_doc = user_loc && (appended || has_user_ext(evt->detail, dlen));
 
-        /* Update all stateful counters BEFORE evaluating alerts (cache folders excluded) */
-        if (in_cache) {
-            /* no R005/R009 accounting */
-        } else if (evt->type == NEGAM_EVT_FILE_WRITE) {
-            /* Count a write only when it moves to a file not among the last 8 written:
-             * one write per file for encryption sweeps, ~0 for appends to a few logs. */
-            uint32_t h32 = (uint32_t)(fhash ^ (fhash >> 32));
-            if (h32 == 0) {
-                h32 = 1u;
-            }
-            bool recent = false;
-            for (uint32_t i = 0; i < 8u; ++i) {
-                if (proc->recent_writes[i] == h32) {
-                    recent = true;
-                    break;
+        /* Update all stateful counters BEFORE evaluating alerts */
+        bool counted = false;
+        bool host_count = false;
+        if (evt->type == NEGAM_EVT_FILE_WRITE) {
+            if (is_doc) {
+                /* Count a write only when it moves to a file not among the last 8 written:
+                 * one write per file for encryption sweeps, ~0 for appends to a few files. */
+                uint32_t h32 = (uint32_t)(fhash ^ (fhash >> 32));
+                if (h32 == 0) {
+                    h32 = 1u;
+                }
+                bool recent = false;
+                for (uint32_t i = 0; i < 8u; ++i) {
+                    if (proc->recent_writes[i] == h32) {
+                        recent = true;
+                        break;
+                    }
+                }
+                if (!recent) {
+                    proc->recent_writes[proc->recent_write_pos++ & 7u] = h32;
+                    proc->file_writes++;
+                    proc->ext_appends += appended ? 1u : 0u;
+                    counted = true;
+                    host_count = appended;
                 }
             }
-            if (!recent) {
-                proc->recent_writes[proc->recent_write_pos++ & 7u] = h32;
-                proc->file_writes++;
-            }
         } else if (evt->type == NEGAM_EVT_FILE_RENAME) {
-            proc->file_renames++;
-        } else {
+            /* The rename target can have any name (ransomware often picks random ones) */
+            if (user_loc) {
+                proc->file_renames++;
+                proc->ext_appends += appended ? 1u : 0u;
+                counted = true;
+                host_count = appended;
+            }
+        } else if (is_doc) {
             proc->file_deletes++;
+            counted = true;
+            host_count = true;
         }
 
-        if (!in_cache) {
+        if (counted) {
             proc->file_bloom64 |= (1ULL << (mix64(fhash) & 63u));
         }
 
+        /* R009 counts documents deleted or given an appended extension, by any process */
         uint32_t host_rate = 0;
-        if (!in_cache &&
-            (evt->type == NEGAM_EVT_FILE_RENAME || evt->type == NEGAM_EVT_FILE_DELETE)) {
+        if (host_count) {
             const uint64_t host_file_key = 0x46494c4542555253ULL; /* "FILEBURS" */
             host_rate = negam_cms_add(&det->cms, host_file_key, 1u);
         }
 
-        if ((evt->flags & NEGAM_FLAG_CRED_PATH) ||
-            is_cred_or_backup_target(evt->detail, dlen, base) ||
-            (evt->type == NEGAM_EVT_FILE_WRITE &&
-             ((evt->flags & NEGAM_FLAG_TMP_PATH) || is_tmp_path(evt->detail, dlen)) &&
-             ends_with_icase(evt->detail, dlen, ".dmp"))) {
+        bool cred_target = is_cred_or_backup_target(evt->detail, dlen, base);
+        if (cred_target ||
+            (((evt->flags & NEGAM_FLAG_CRED_PATH) ||
+              (evt->type == NEGAM_EVT_FILE_WRITE &&
+               ((evt->flags & NEGAM_FLAG_TMP_PATH) || is_tmp_path(evt->detail, dlen)) &&
+               ends_with_icase(evt->detail, dlen, ".dmp"))) &&
+             !is_wer_crash_dump(proc, evt->detail, dlen))) {
             proc->taint_flags |= NEGAM_TAINT_CRED_OR_BACKUP;
             return emit_alert(det, proc, evt, NEGAM_RULE_CRED_OR_BACKUP_WIPE,
                               "R004_CRED_ACCESS",
@@ -677,34 +846,50 @@ bool negam_detect_eval(negam_detect_t *det, const negam_event_t *evt, negam_aler
         }
 
         /* SMB-server writes appear as PID 4 with a local path. Local copies can too, so
-         * require an inbound SMB connection from another host within the last 5 minutes. */
+         * require an inbound SMB connection from another host within the last 5 minutes.
+         * PID 4 writes to \Device\Mup\ are this host's SMB *client* copying to another
+         * host: not a drop onto this one (pushes to \c$ / \admin$ are caught above). */
+        bool remote = (evt->flags & NEGAM_FLAG_REMOTE_PATH) || is_remote_path(evt->detail, dlen);
         bool smb_recent = det->last_smb_inbound_ns != 0 &&
                           evt->ts_ns >= det->last_smb_inbound_ns &&
                           evt->ts_ns - det->last_smb_inbound_ns <= NEGAM_SMB_INBOUND_WINDOW_NS;
         if (is_smb_admin_share(evt->detail, dlen) ||
-            (evt->pid == 4u && evt->type == NEGAM_EVT_FILE_WRITE && smb_recent &&
+            (evt->pid == 4u && evt->type == NEGAM_EVT_FILE_WRITE && smb_recent && !remote &&
              is_executable_ext(evt->detail, dlen))) {
             return emit_alert(det, proc, evt, NEGAM_RULE_LATERAL_SMB, "R011_LATERAL_SMB",
                               "Remote SMB admin-share or System payload drop detected",
                               NEGAM_SEV_HIGH, 75, false, out_alert);
         }
 
-        uint32_t total_ops = proc->file_writes + proc->file_renames + proc->file_deletes;
-        uint32_t destructive_ops = proc->file_renames + proc->file_deletes;
-        uint32_t distinct_files = popcount64(proc->file_bloom64);
-        /* Require >= 8 distinct file paths so copying a single large file never trips R005 */
-        if (distinct_files >= 8u &&
-            (total_ops >= det->cfg.ransomware_ops_thresh ||
-             destructive_ops >= det->cfg.ransomware_del_thresh)) {
-            return emit_alert(det, proc, evt, NEGAM_RULE_RANSOMWARE_BURST, "R005_RANSOMWARE",
-                              "High-velocity multi-file encryption/deletion burst detected",
-                              NEGAM_SEV_CRITICAL, 90, true, out_alert);
+        /* R005, three levels. Requires >= 8 distinct files so one big file never trips it.
+         *   CRITICAL: documents renamed/rewritten with an appended extension (x.pdf.locked)
+         *   HIGH:     many documents rewritten AND many renamed or deleted (encrypt + replace)
+         *   MEDIUM:   mass writing or deleting of documents (also bulk copies, clean-ups) */
+        if (counted && popcount64(proc->file_bloom64) >= 8u) {
+            uint32_t thr = det->cfg.ransomware_del_thresh;
+            uint32_t replaced = proc->file_renames + proc->file_deletes;
+            if (proc->ext_appends >= NEGAM_R005_APPEND_MIN) {
+                return emit_alert(det, proc, evt, NEGAM_RULE_RANSOMWARE_BURST, "R005_RANSOMWARE",
+                                  "Documents renamed with an appended extension (ransomware)",
+                                  NEGAM_SEV_CRITICAL, 90, true, out_alert);
+            }
+            if (proc->file_writes >= thr && replaced >= thr) {
+                return emit_alert(det, proc, evt, NEGAM_RULE_RANSOMWARE_BURST, "R005_RANSOMWARE",
+                                  "Documents rewritten and renamed/deleted in a burst",
+                                  NEGAM_SEV_HIGH, 70, false, out_alert);
+            }
+            if (proc->file_writes + proc->file_deletes >= det->cfg.ransomware_ops_thresh ||
+                proc->file_deletes >= thr) {
+                return emit_alert(det, proc, evt, NEGAM_RULE_RANSOMWARE_BURST, "R005_RANSOMWARE",
+                                  "Mass write or deletion of user documents",
+                                  NEGAM_SEV_MEDIUM, 40, false, out_alert);
+            }
         }
 
         /* R009: Host-wide coordinated destructive file burst across multiple PIDs */
         if (host_rate >= det->cfg.host_burst_thresh) {
             return emit_alert(det, proc, evt, NEGAM_RULE_HOST_BURST, "R009_HOST_BURST",
-                              "Coordinated host-wide file rename/delete burst",
+                              "Host-wide burst of deleted or re-extended documents",
                               NEGAM_SEV_CRITICAL, 85, false, out_alert);
         }
         return false;

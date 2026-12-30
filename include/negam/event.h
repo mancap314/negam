@@ -34,7 +34,9 @@ enum {
     NEGAM_FLAG_PERSIST_PATH   = 1u << 8, /* Full path matched persistence location before truncation */
     NEGAM_FLAG_CRED_PATH      = 1u << 9, /* Full path matched credential/dmp location before truncation */
     NEGAM_FLAG_REL_PATH       = 1u << 10, /* Kernel reported a relative path (e.g., "./implant") */
-    NEGAM_FLAG_CACHE_PATH     = 1u << 11  /* Full path is in an application/browser cache folder */
+    NEGAM_FLAG_CACHE_PATH     = 1u << 11, /* Full path is in an application/browser cache folder */
+    NEGAM_FLAG_APP_PATH       = 1u << 12, /* Full path is OS, program or app-state (AppData, dot-dir) */
+    NEGAM_FLAG_REMOTE_PATH    = 1u << 13  /* Full path is on another host (\\Device\\Mup\\..., UNC) */
 };
 
 #define NEGAM_DETAIL_CAP 64u

@@ -4,10 +4,13 @@
 # Sliding window duration (seconds)
 window_sec = 10
 
-# Suppress duplicate (pid, rule) alerts within this window (seconds)
-alert_cooldown_sec = 5
+# Suppress duplicate (pid, rule) alerts within this window (seconds); higher severity still alerts
+alert_cooldown_sec = 600
 
-# Ransomware thresholds (per PID within window_sec)
+# Ransomware thresholds (per PID within window_sec, user documents only)
+#   MEDIUM: document writes+deletes >= ops_thresh, or document deletes >= del_thresh
+#   HIGH:   document writes >= del_thresh AND renames+deletes >= del_thresh
+#   CRITICAL (fixed): 8 documents given an extra extension (report.pdf.locked)
 ransomware_ops_thresh = 40
 ransomware_del_thresh = 15
 
@@ -21,7 +24,7 @@ scan_fanout_thresh = 16
 beacon_min_samples = 8
 beacon_max_cv = 0.15
 
-# Coordinated multi-PID destructive file burst threshold (Count-Min Sketch)
+# Host-wide document deletes + extension appends across all PIDs (Count-Min Sketch)
 host_burst_thresh = 120
 
 # Active containment: suspend PID on CRITICAL alerts (true/false)

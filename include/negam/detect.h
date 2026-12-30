@@ -53,14 +53,16 @@ typedef struct {
 typedef struct {
     uint32_t pid;
     uint16_t rule_id;
+    uint16_t last_sev; /* a higher severity for the same process and rule is not suppressed */
     uint64_t last_ts_ns;
 } negam_dedup_entry_t;
 
 typedef struct {
     uint64_t window_ns;             /* Default: 10s */
-    uint64_t alert_cooldown_ns;     /* Default: 5s */
-    uint32_t ransomware_ops_thresh; /* Default: 40 writes/renames/deletes in window */
-    uint32_t ransomware_del_thresh; /* Default: 15 renames+deletes in window */
+    uint64_t alert_cooldown_ns;     /* Default: 600s per process and rule */
+    uint32_t ransomware_ops_thresh; /* Default: 40 document writes+deletes in window (MEDIUM) */
+    uint32_t ransomware_del_thresh; /* Default: 15 (HIGH: >= this many document writes AND
+                                       renames+deletes; MEDIUM: >= this many document deletes) */
     uint64_t exfil_bytes_thresh;    /* Default: 10 MiB in window */
     uint32_t scan_fanout_thresh;    /* Default: 16 unique dst bits in bloom */
     uint32_t beacon_min_samples;    /* Default: 8 intervals */
@@ -83,6 +85,9 @@ typedef struct {
     uint64_t processes_contained;
     uint64_t last_smb_inbound_ns; /* last inbound SMB connection from another host (0 = never) */
 } negam_detect_t;
+
+/* R005 CRITICAL: this many distinct documents given an appended extension (doc.pdf.locked) */
+#define NEGAM_R005_APPEND_MIN 8u
 
 /* R011's "System writes an executable" part only fires this soon after inbound SMB */
 #define NEGAM_SMB_INBOUND_WINDOW_NS (300ULL * 1000000000ULL)

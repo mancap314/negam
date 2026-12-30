@@ -84,7 +84,7 @@ int main(void) {
             e.ts_ns = ts_burst + (uint64_t)(p * 7 + k) * 1000000ULL;
             e.type = NEGAM_EVT_FILE_RENAME;
             e.pid = 900 + p;
-            negam_event_set_detail(&e, "/srv/share/file.enc", 19);
+            negam_event_set_detail(&e, "/srv/share/file.pdf.enc", 23);
             if (negam_detect_eval(&det, &e, &alert) && alert.rule_id == NEGAM_RULE_HOST_BURST) {
                 got_host_burst = true;
                 CHECK(alert.severity == NEGAM_SEV_CRITICAL);

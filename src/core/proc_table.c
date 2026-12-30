@@ -132,5 +132,6 @@ void negam_proc_window_tick(negam_proc_t *p, uint64_t now_ns, uint64_t window_ns
         p->file_bloom64 = 0;
         memset(p->recent_writes, 0, sizeof(p->recent_writes));
         p->recent_write_pos = 0;
+        p->ext_appends = 0;
     }
 }

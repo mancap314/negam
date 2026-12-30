@@ -87,14 +87,14 @@ If one of those tools already covers your needs, it is probably the better choic
 | `R001_WEBSHELL_SPAWN` | CRITICAL | A web/service host (`nginx`, `httpd`, `php-fpm`, `java`, `w3wp.exe`, Office, WMI, UAC-bypass hosts) spawning a shell or interpreter | ✓ | ✓ |
 | `R002_TMP_EXEC_NET` | HIGH | A process started from `/tmp`, `/var/tmp`, `/dev/shm`, `memfd:`, `\Temp\` or `\Users\Public\` making outbound connections | ✓ | ✓ |
 | `R003_PERSISTENCE` | HIGH | Writes to cron, systemd, sudoers, PAM, `authorized_keys`, `ld.so.preload`; Run keys, Startup folder, IFEO, service `ImagePath`/`Start`/`ServiceDll` | ✓ | ✓ |
-| `R004_CRED_BACKUP` | CRITICAL | Backup-wipe or credential tools (`vssadmin`, `wbadmin`, `bcdedit`); modification of credential stores (`/etc/shadow`, `NTDS.dit`, SAM, LSASS); memory dumps (`.dmp`) in temp directories | ✓ | ✓ |
-| `R005_RANSOMWARE` | CRITICAL | Bursts of write/rename/delete operations across 8 or more distinct files within a time window (repeated writes to the same few files count once; application and browser cache folders are not counted) | ✓ | ✓ |
+| `R004_CRED_BACKUP` | CRITICAL | Backup-wipe or credential tools (`vssadmin`, `wbadmin`, `bcdedit`); modification of credential stores (`/etc/shadow`, `NTDS.dit`, SAM, LSASS); memory dumps (`.dmp`) in temp directories (except Windows Error Reporting's own crash dumps) | ✓ | ✓ |
+| `R005_RANSOMWARE` | CRITICAL / HIGH / MEDIUM | Bursts on user files (documents, pictures, media, archives, databases, disk images) in 8 or more distinct files within a time window. **CRITICAL:** 8 or more files get an extra extension (`report.pdf.locked`). **HIGH:** many documents rewritten *and* many renamed or deleted. **MEDIUM:** mass writing or deleting of documents. Files in OS, program and application-state folders (`AppData`, `ProgramData`, `Program Files`, dot-directories such as `.git`, `/usr`, caches) are not counted, and repeated writes to the same file count once | ✓ | ✓ |
 | `R006_EXFIL_SPIKE` | HIGH | Outbound TCP data volume above a threshold (default 10 MiB per 10 s) from one process | ✓ | ✓ |
 | `R007_NET_SCAN` | MEDIUM | One process connecting to many distinct destination IP/port pairs | ✓ | ✓ |
 | `R008_C2_BEACON` | HIGH | Periodic, low-jitter outbound connections (streaming mean/variance per destination) | ✓ | ✓ |
-| `R009_HOST_BURST` | CRITICAL | Host-wide burst of file renames/deletes across many processes | ✓ | ✓ |
+| `R009_HOST_BURST` | CRITICAL | Host-wide burst of deleted documents or documents given an extra extension, across many processes | ✓ | ✓ |
 | `R010_LOLBIN_ABUSE` | HIGH | Execution of high-risk Windows built-in tools (`mshta`, `bitsadmin`, `esentutl`, `ntdsutil`, `auditpol`, `netsh`, `procdump`) | – | ✓ |
-| `R011_LATERAL_SMB` | HIGH | Writes to SMB admin shares (`C$`, `ADMIN$`) or executables dropped by the System process | – | ✓ |
+| `R011_LATERAL_SMB` | HIGH | Writes to SMB admin shares (`C$`, `ADMIN$`) or executables written to a local disk by the System process (the SMB server) within 5 minutes of an inbound SMB connection from another host | – | ✓ |
 | `R012_SUSPICIOUS_CMD` | HIGH / CRITICAL | Obfuscated PowerShell, reverse-shell or credential-dumping command lines | Sysmon replay only ¹ | Sysmon replay only ¹ |
 
 ¹ Live ETW and eBPF events carry no command line, so R012 currently fires only when replaying Sysmon data with `negam_bench --sysmon`.
@@ -175,12 +175,12 @@ See [negam.conf.example](negam.conf.example). Invalid values are rejected with a
 | Key | Default | Meaning |
 | :--- | :--- | :--- |
 | `window_sec` | 10 | Length of the behaviour counting window |
-| `alert_cooldown_sec` | 5 | Suppress repeated alerts for the same process and rule |
-| `ransomware_ops_thresh` / `ransomware_del_thresh` | 40 / 15 | File operations (total / renames+deletes) per window for R005 |
+| `alert_cooldown_sec` | 600 | Suppress repeated alerts for the same process and rule (a higher severity still gets through) |
+| `ransomware_ops_thresh` / `ransomware_del_thresh` | 40 / 15 | R005 per window: document writes+deletes for MEDIUM / document writes *and* renames+deletes for HIGH (also deletes alone for MEDIUM) |
 | `exfil_mb_thresh` | 10 | Outbound MiB per window for R006 |
 | `scan_fanout_thresh` | 16 | Distinct destinations per window for R007 |
 | `beacon_min_samples` / `beacon_max_cv` | 8 / 0.15 | Minimum intervals and maximum jitter for R008 |
-| `host_burst_thresh` | 120 | Host-wide renames/deletes per window for R009 |
+| `host_burst_thresh` | 120 | Host-wide document deletes and extension appends per window for R009 |
 | `enable_containment` | false | Same as `--contain` |
 | `allow_exe` | – | Allowlist a binary by **full path** (repeatable) |
 
@@ -202,7 +202,8 @@ The regression tests cover PID reuse, `exec`/daemonize/fork-exec taint tracking,
 
 Being explicit about these is part of the project's approach.
 
-- **Not validated in production.** Long-term false-positive rates are not yet measured (24-hour stability runs are next).
+- **Not validated in production.** Long-term false-positive rates are not yet measured. A first 10.5-hour run on a Windows developer PC produced 205 alerts, 186 of them R005 on application state (AI tool memory files, Windows services, OBS, Edge, installers); R005/R009 were redesigned to count only user files in response, and the run has to be repeated.
+- **R005 trade-offs.** Files in OS, program and application-state folders (`AppData`, `ProgramData`, dot-directories, `/usr`, `/var/lib/docker`, ...) are not counted, so ransomware that only encrypts those is missed; real ransomware also goes through user documents and shares, which are counted. Only known document/media/archive/database extensions count for writes and deletes. Moving 15+ documents to another drive (copy, then delete) looks like "rewritten and deleted" and can raise a HIGH alert.
 - **No self-protection.** A local administrator or root can stop Negam.
 - **Name-based rules can be evaded** by copying or renaming a binary (for example a shell under another name).
 - **Linux:** file paths for open/unlink/rename events are recorded as passed to the system call (relative paths aren't resolved yet).

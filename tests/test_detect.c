@@ -82,11 +82,11 @@ int main(void) {
     CHECK(alert.rule_id == NEGAM_RULE_CRED_OR_BACKUP_WIPE);
     CHECK(alert.severity == NEGAM_SEV_CRITICAL);
 
-    /* 5. R005_RANSOMWARE_BURST: rapid renames across distinct files */
+    /* 5. R005_RANSOMWARE_BURST: documents renamed with an appended extension (x.pdf.akira) */
     bool got_ransom = false;
     for (uint32_t i = 0; i < 20; ++i) {
         char fname[64];
-        snprintf(fname, sizeof(fname), "/data/doc_%u.akira", i);
+        snprintf(fname, sizeof(fname), "/data/doc_%u.pdf.akira", i);
         e = make_evt(t + 10000 + i * 1000ULL, NEGAM_EVT_FILE_RENAME, 500, 1, fname);
         if (negam_detect_eval(&det, &e, &alert) && alert.rule_id == NEGAM_RULE_RANSOMWARE_BURST) {
             got_ransom = true;
@@ -310,6 +310,7 @@ int main(void) {
         }
         CHECK(fired == true);
         CHECK(alert.rule_id == NEGAM_RULE_RANSOMWARE_BURST);
+        CHECK(alert.severity == NEGAM_SEV_MEDIUM); /* writes alone could be a bulk copy */
     }
 
     /* 22. Regression: a browser clearing its cache (hundreds of deletes) is not ransomware */
@@ -396,7 +397,156 @@ int main(void) {
     CHECK(alert.rule_id == NEGAM_RULE_WEBSHELL_SPAWN);
     CHECK(strcmp(alert.parent_name, "nginx") == 0);
 
+    /* 26. Regression (Windows 24-hour run): app-state churn is not R005/R009. An AI CLI
+     *     rewriting its memory files under ~/.grok, OBS settings under AppData, AppX assets
+     *     under Program Files, git objects: hundreds of writes/renames/deletes, no alert. */
+    {
+        static const char *const fmt[] = {
+            "C:\\Users\\bob\\.grok\\memory-v2\\workspaces\\obs%d.json",
+            "C:\\Users\\bob\\AppData\\Roaming\\obs-studio\\plugin_config\\f%d.png",
+            "C:\\Program Files\\WindowsApps\\Pkg_1.0_x64\\Assets\\tile%d.png",
+            "C:\\Users\\bob\\code\\proj\\.git\\objects\\ab\\%d.pdf",
+            "/home/bob/.mozilla/firefox/x.default/storage/%d.sqlite",
+            "/var/lib/docker/overlay2/abc/diff/usr/share/doc/%d.txt"};
+        char p26[200];
+        bool fired = false;
+        uint64_t t26 = t + 50000000000ULL;
+        for (int f = 0; f < 6; ++f) {
+            for (int i = 0; i < 150; ++i) {
+                snprintf(p26, sizeof(p26), fmt[f], i);
+                size_t l26 = strlen(p26);
+                uint16_t type = (i % 3 == 0) ? NEGAM_EVT_FILE_WRITE
+                                             : (i % 3 == 1) ? NEGAM_EVT_FILE_RENAME
+                                                            : NEGAM_EVT_FILE_DELETE;
+                e = make_evt(t26 + (uint64_t)(f * 1000 + i) * 1000, type, (uint32_t)(770 + f), 1,
+                             l26 > 63 ? p26 + l26 - 63 : p26);
+                e.flags = negam_classify_path_flags(p26, l26);
+                e.path_hash = negam_hash_path(p26, l26, 1);
+                fired |= negam_detect_eval(&det, &e, &alert);
+            }
+        }
+        CHECK(fired == false);
+    }
+
+    /* 27. Moving 60 documents (renames only, names unchanged) and deleting 10 is not R005 */
+    {
+        char p27[96];
+        bool fired = false;
+        uint64_t t27 = t + 60000000000ULL;
+        for (int i = 0; i < 60; ++i) {
+            snprintf(p27, sizeof(p27), "C:\\Users\\bob\\Pictures\\2026\\img_%04d.jpg", i);
+            e = make_evt(t27 + (uint64_t)i * 1000, NEGAM_EVT_FILE_RENAME, 780, 1, p27);
+            e.flags = negam_classify_path_flags(p27, strlen(p27));
+            fired |= negam_detect_eval(&det, &e, &alert);
+        }
+        for (int i = 0; i < 10; ++i) {
+            snprintf(p27, sizeof(p27), "/home/bob/Documents/old/report%d.odt", i);
+            e = make_evt(t27 + 100000 + (uint64_t)i * 1000, NEGAM_EVT_FILE_DELETE, 781, 1, p27);
+            fired |= negam_detect_eval(&det, &e, &alert);
+        }
+        /* Downloads and sidecars append harmless extensions */
+        for (int i = 0; i < 20; ++i) {
+            snprintf(p27, sizeof(p27), "/home/bob/Downloads/file%d.pdf.crdownload", i);
+            e = make_evt(t27 + 200000 + (uint64_t)i * 1000, NEGAM_EVT_FILE_RENAME, 782, 1, p27);
+            fired |= negam_detect_eval(&det, &e, &alert);
+            snprintf(p27, sizeof(p27), "/home/bob/Pictures/raw%d.cr2.xmp", i);
+            e = make_evt(t27 + 300000 + (uint64_t)i * 1000, NEGAM_EVT_FILE_WRITE, 783, 1, p27);
+            fired |= negam_detect_eval(&det, &e, &alert);
+        }
+        CHECK(fired == false);
+    }
+
+    /* 28. Encrypt in place, then rename to random names: HIGH. Then the same process
+     *     starts appending extensions: escalates to CRITICAL despite the cooldown. */
+    {
+        char p28[96];
+        bool high = false;
+        bool crit = false;
+        uint64_t t28 = t + 70000000000ULL;
+        for (int i = 0; i < 20 && !high; ++i) {
+            snprintf(p28, sizeof(p28), "D:\\Shares\\Finance\\q%d.xlsx", i);
+            e = make_evt(t28 + (uint64_t)i * 1000, NEGAM_EVT_FILE_WRITE, 790, 1, p28);
+            CHECK(negam_detect_eval(&det, &e, &alert) == false);
+        }
+        for (int i = 0; i < 20 && !high; ++i) {
+            snprintf(p28, sizeof(p28), "D:\\Shares\\Finance\\A8F3%04X", i);
+            e = make_evt(t28 + 100000 + (uint64_t)i * 1000, NEGAM_EVT_FILE_RENAME, 790, 1, p28);
+            if (negam_detect_eval(&det, &e, &alert)) {
+                CHECK(alert.rule_id == NEGAM_RULE_RANSOMWARE_BURST);
+                CHECK(alert.severity == NEGAM_SEV_HIGH);
+                high = true;
+            }
+        }
+        CHECK(high == true);
+        for (int i = 0; i < 20 && !crit; ++i) {
+            snprintf(p28, sizeof(p28), "D:\\Shares\\HR\\cv%d.docx.lockbit", i);
+            e = make_evt(t28 + 200000 + (uint64_t)i * 1000, NEGAM_EVT_FILE_RENAME, 790, 1, p28);
+            if (negam_detect_eval(&det, &e, &alert)) {
+                CHECK(alert.severity == NEGAM_SEV_CRITICAL);
+                crit = true;
+            }
+        }
+        CHECK(crit == true);
+        /* Same severity again within the cooldown: suppressed */
+        e = make_evt(t28 + 300000, NEGAM_EVT_FILE_RENAME, 790, 1, "D:\\Shares\\HR\\z.pdf.lockbit");
+        CHECK(negam_detect_eval(&det, &e, &alert) == false);
+    }
+
+    /* 29. WerFault (from System32) writing a crash dump under \WER\ is not R004; a renamed
+     *     copy, or any other process writing a .dmp in Temp, still is. */
+    {
+        const char *wer = "C:\\ProgramData\\Microsoft\\Windows\\WER\\Temp\\WER.af63.tmp.dmp";
+        e = make_evt(t + 80000000000ULL, NEGAM_EVT_PROC_EXEC, 800, 1,
+                     "C:\\Windows\\System32\\WerFault.exe");
+        e.flags = NEGAM_FLAG_NEW_PROC;
+        e.path_hash = negam_hash_path(e.detail, e.detail_len, 1);
+        CHECK(negam_detect_eval(&det, &e, &alert) == false);
+        e = make_evt(t + 80000001000ULL, NEGAM_EVT_FILE_WRITE, 800, 1, wer);
+        e.flags = negam_classify_path_flags(wer, strlen(wer));
+        CHECK(negam_detect_eval(&det, &e, &alert) == false);
+
+        e = make_evt(t + 80000002000ULL, NEGAM_EVT_PROC_EXEC, 801, 1,
+                     "C:\\Users\\Public\\WerFault.exe");
+        e.flags = NEGAM_FLAG_NEW_PROC;
+        e.path_hash = negam_hash_path(e.detail, e.detail_len, 1);
+        CHECK(negam_detect_eval(&det, &e, &alert) == false);
+        e = make_evt(t + 80000003000ULL, NEGAM_EVT_FILE_WRITE, 801, 1, wer);
+        e.flags = negam_classify_path_flags(wer, strlen(wer));
+        CHECK(negam_detect_eval(&det, &e, &alert) == true);
+        CHECK(alert.rule_id == NEGAM_RULE_CRED_OR_BACKUP_WIPE);
+
+        e = make_evt(t + 80000004000ULL, NEGAM_EVT_FILE_WRITE, 802, 1,
+                     "C:\\Windows\\Temp\\lsass_out.dmp");
+        CHECK(negam_detect_eval(&det, &e, &alert) == true);
+        CHECK(alert.rule_id == NEGAM_RULE_CRED_OR_BACKUP_WIPE);
+    }
+
+    /* 30. Regression (smoke test): System's SMB *client* write to another host
+     *     (\Device\Mup\...) is not an R011 drop; the SMB *server* write right after is. */
+    {
+        uint64_t t30 = t + 1000000000000ULL; /* past test 23's 10-min PID 4 cooldown */
+        e = make_evt(t30, NEGAM_EVT_NET_ACCEPT, 4, 0, "etw:smb_accept");
+        e.dst_ip[0] = 172; e.dst_ip[1] = 20; e.dst_ip[2] = 10; e.dst_ip[3] = 6; e.dst_port = 445;
+        CHECK(negam_detect_eval(&det, &e, &alert) == false);
+        const char *mup = "\\Device\\Mup\\172.20.10.6\\Share\\tool.exe";
+        e = make_evt(t30 + 1000, NEGAM_EVT_FILE_WRITE, 4, 0, mup);
+        e.flags = negam_classify_path_flags(mup, strlen(mup));
+        CHECK(negam_detect_eval(&det, &e, &alert) == false);
+        const char *srv = "C:\\Shares\\Share\\tool.exe";
+        e = make_evt(t30 + 2000, NEGAM_EVT_FILE_WRITE, 4, 0, srv);
+        e.flags = negam_classify_path_flags(srv, strlen(srv));
+        CHECK(negam_detect_eval(&det, &e, &alert) == true);
+        CHECK(alert.rule_id == NEGAM_RULE_LATERAL_SMB);
+        CHECK(strstr(alert.detail, "Shares") != NULL);
+        /* Pushing to another host's admin share is still R011 (pid 7000, cooldown-free) */
+        const char *push = "\\Device\\Mup\\10.0.0.9\\ADMIN$\\svc.exe";
+        e = make_evt(t30 + 3000, NEGAM_EVT_FILE_WRITE, 7000, 1, push);
+        e.flags = negam_classify_path_flags(push, strlen(push));
+        CHECK(negam_detect_eval(&det, &e, &alert) == true);
+        CHECK(alert.rule_id == NEGAM_RULE_LATERAL_SMB);
+    }
+
     negam_detect_destroy(&det);
-    printf("[test_detect] PASS (all 25 tests verified)\n");
+    printf("[test_detect] PASS (all 30 tests verified)\n");
     return 0;
 }

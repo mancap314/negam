@@ -48,6 +48,7 @@ typedef struct {
      * (logs, databases) count once, so only spreading across many files drives R005. */
     uint32_t recent_writes[8];
     uint32_t recent_write_pos;
+    uint32_t ext_appends; /* documents renamed/written with an extra extension (doc.pdf.locked) */
 
     char exe_name[NEGAM_PROC_NAME_CAP];
     char parent_name[NEGAM_PROC_NAME_CAP];

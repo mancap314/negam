@@ -40,6 +40,14 @@ static const GUID GUID_KERNEL_REGISTRY = {
 #define ETW_CONN_CACHE_CAP 4096u
 #define ETW_REG_CACHE_CAP 4096u
 #define ETW_REG_NAME_CAP 256u
+/* 4-way set-associative, least-recently-used eviction: long-lived parent keys (HKCU) that
+ * are used as the base of relative opens stay cached while short-lived keys churn. */
+#define ETW_REG_WAYS 4u
+#define ETW_REG_SETS (ETW_REG_CACHE_CAP / ETW_REG_WAYS)
+/* Real-time ETW delivers per-CPU buffers, so a SetValueKey can arrive before the OpenKey
+ * that names its key. Unresolved opens/writes wait this long for it before giving up. */
+#define ETW_REG_PENDING_CAP 64u
+#define ETW_REG_PENDING_NS (2ULL * 1000000000ULL)
 /* Kernel-File Write IOFlags: deferred cache-manager / mapped-page flushes (run as PID 4) */
 #define ETW_IRP_PAGING_IO 0x00000002u
 /* Marks a conn-cache key that came from a SYN retry (event 16/32), not a completed connect */
@@ -58,9 +66,24 @@ typedef struct {
 /* Registry KeyObject -> full key name (tail kept if longer than the cap) */
 typedef struct {
     uint64_t key_obj;
+    uint64_t last_use;
     uint16_t len;
     char     name[ETW_REG_NAME_CAP];
 } etw_reg_entry_t;
+
+enum { ETW_PEND_NONE = 0, ETW_PEND_OPEN = 1, ETW_PEND_SET = 2 };
+
+/* An open whose parent key is unknown (waits for base_obj), or a value write whose key is
+ * unknown (waits for key_obj). 'suffix' is the relative name, or the value name. */
+typedef struct {
+    uint8_t  kind;
+    uint64_t wait_obj;
+    uint64_t child_obj; /* ETW_PEND_OPEN: the key being opened */
+    uint64_t ts_ns;
+    uint16_t len;
+    char     suffix[ETW_REG_NAME_CAP];
+    negam_event_t evt; /* ETW_PEND_SET: the event to send once resolved */
+} etw_reg_pending_t;
 
 typedef struct {
     EVENT_TRACE_PROPERTIES props;
@@ -85,6 +108,10 @@ typedef struct {
     uint64_t outbound_conns[ETW_CONN_CACHE_CAP];
     uint64_t outbound_ts[ETW_CONN_CACHE_CAP]; /* time of the event that stored the entry */
     etw_reg_entry_t reg_cache[ETW_REG_CACHE_CAP];
+    uint64_t reg_tick;
+    etw_reg_pending_t reg_pending[ETW_REG_PENDING_CAP];
+    uint32_t reg_pending_count;
+    uint32_t reg_pending_pos;
     etw_drive_entry_t drives[26];
     uint32_t drive_count;
     uint32_t conn_evict_cursor;
@@ -92,6 +119,7 @@ typedef struct {
     uint64_t unmatched_sends;
     uint64_t paging_writes_skipped;
     uint64_t reg_cache_misses;
+    uint64_t reg_late_resolved;
     uint64_t conn_retries;
     uint64_t connid_fallbacks;
     uint64_t smb_accepts;
@@ -248,38 +276,56 @@ static size_t utf16_to_ascii(const wchar_t *wsrc, ULONG byte_len, char *dst, siz
 
 /* ---- Registry key-name cache ------------------------------------------------------- */
 
+static etw_reg_entry_t *reg_set(etw_ctx_t *ctx, uint64_t key_obj) {
+    return &ctx->reg_cache[obj_slot(key_obj, ETW_REG_SETS) * ETW_REG_WAYS];
+}
+
 static void reg_cache_put(etw_ctx_t *ctx, uint64_t key_obj, const char *name, size_t len) {
     if (key_obj == 0 || !name || len == 0) {
         return;
     }
-    etw_reg_entry_t *e = &ctx->reg_cache[obj_slot(key_obj, ETW_REG_CACHE_CAP)];
+    etw_reg_entry_t *set = reg_set(ctx, key_obj);
+    etw_reg_entry_t *e = NULL;
+    for (uint32_t w = 0; w < ETW_REG_WAYS && !e; ++w) {
+        if (set[w].key_obj == key_obj) {
+            e = &set[w];
+        }
+    }
+    if (!e) { /* an empty way, else the least recently used one */
+        e = &set[0];
+        for (uint32_t w = 0; w < ETW_REG_WAYS; ++w) {
+            if (set[w].key_obj == 0) {
+                e = &set[w];
+                break;
+            }
+            if (set[w].last_use < e->last_use) {
+                e = &set[w];
+            }
+        }
+    }
     if (len >= ETW_REG_NAME_CAP) { /* keep the tail: the value-bearing end matters for rules */
         name += len - (ETW_REG_NAME_CAP - 1);
         len = ETW_REG_NAME_CAP - 1;
     }
-    memcpy(e->name, name, len);
+    memmove(e->name, name, len); /* name may point into another cache entry */
     e->name[len] = '\0';
     e->len = (uint16_t)len;
     e->key_obj = key_obj;
+    e->last_use = ++ctx->reg_tick;
 }
 
-static const etw_reg_entry_t *reg_cache_get(const etw_ctx_t *ctx, uint64_t key_obj) {
+static const etw_reg_entry_t *reg_cache_get(etw_ctx_t *ctx, uint64_t key_obj) {
     if (key_obj == 0) {
         return NULL;
     }
-    const etw_reg_entry_t *e = &ctx->reg_cache[obj_slot(key_obj, ETW_REG_CACHE_CAP)];
-    return (e->key_obj == key_obj && e->len > 0) ? e : NULL;
-}
-
-static void reg_cache_del(etw_ctx_t *ctx, uint64_t key_obj) {
-    if (key_obj == 0) {
-        return;
+    etw_reg_entry_t *set = reg_set(ctx, key_obj);
+    for (uint32_t w = 0; w < ETW_REG_WAYS; ++w) {
+        if (set[w].key_obj == key_obj && set[w].len > 0) {
+            set[w].last_use = ++ctx->reg_tick;
+            return &set[w];
+        }
     }
-    etw_reg_entry_t *e = &ctx->reg_cache[obj_slot(key_obj, ETW_REG_CACHE_CAP)];
-    if (e->key_obj == key_obj) {
-        e->key_obj = 0;
-        e->len = 0;
-    }
+    return NULL;
 }
 
 /* Minimal bounded reader for the fixed-layout Kernel-Registry v0 payloads (OpenKey/CreateKey
@@ -363,8 +409,108 @@ static size_t reg_join(const char *base, size_t blen, const char *rel, size_t rl
     return n;
 }
 
+static void reg_cache_forget(etw_ctx_t *ctx, uint64_t key_obj) {
+    etw_reg_entry_t *set = reg_set(ctx, key_obj);
+    for (uint32_t w = 0; w < ETW_REG_WAYS; ++w) {
+        if (set[w].key_obj == key_obj) {
+            set[w].key_obj = 0;
+            set[w].len = 0;
+        }
+    }
+}
+
+/* Queue an unresolved open or value write. A full queue gives up on its oldest entry. */
+static void reg_pending_add(etw_ctx_t *ctx, uint8_t kind, uint64_t wait_obj, uint64_t child_obj,
+                            uint64_t ts_ns, const char *suffix, size_t len,
+                            const negam_event_t *evt) {
+    etw_reg_pending_t *p = &ctx->reg_pending[ctx->reg_pending_pos++ % ETW_REG_PENDING_CAP];
+    if (p->kind == ETW_PEND_SET) { /* evicted unresolved: send it with the value name only */
+        ctx->reg_cache_misses++;
+        negam_ringbuf_push(ctx->rb, &p->evt);
+    }
+    if (p->kind == ETW_PEND_NONE) {
+        ctx->reg_pending_count++;
+    }
+    if (len >= ETW_REG_NAME_CAP) {
+        suffix += len - (ETW_REG_NAME_CAP - 1);
+        len = ETW_REG_NAME_CAP - 1;
+    }
+    p->kind = kind;
+    p->wait_obj = wait_obj;
+    p->child_obj = child_obj;
+    p->ts_ns = ts_ns;
+    memcpy(p->suffix, suffix, len);
+    p->suffix[len] = '\0';
+    p->len = (uint16_t)len;
+    if (evt) {
+        p->evt = *evt;
+    }
+}
+
+static void reg_pending_clear(etw_ctx_t *ctx, etw_reg_pending_t *p) {
+    p->kind = ETW_PEND_NONE;
+    ctx->reg_pending_count--;
+}
+
+static void apply_path_to_event(const etw_ctx_t *ctx, negam_event_t *evt,
+                                const char *path, size_t len);
+
+/* A key name became known: complete the opens and value writes that were waiting for it.
+ * Completed opens name further keys, so keep going until nothing more resolves. */
+static void reg_pending_resolve(etw_ctx_t *ctx, uint64_t key_obj) {
+    uint64_t work[ETW_REG_PENDING_CAP + 1];
+    uint32_t nwork = 0;
+    work[nwork++] = key_obj;
+    while (nwork > 0 && ctx->reg_pending_count > 0) {
+        uint64_t obj = work[--nwork];
+        for (uint32_t i = 0; i < ETW_REG_PENDING_CAP; ++i) {
+            etw_reg_pending_t *p = &ctx->reg_pending[i];
+            if (p->kind == ETW_PEND_NONE || p->wait_obj != obj) {
+                continue;
+            }
+            const etw_reg_entry_t *known = reg_cache_get(ctx, obj);
+            if (!known) {
+                return;
+            }
+            char full[1024];
+            size_t flen = reg_join(known->name, known->len, p->suffix, p->len, full, sizeof(full));
+            if (p->kind == ETW_PEND_OPEN) {
+                reg_cache_put(ctx, p->child_obj, full, flen);
+                if (nwork < ETW_REG_PENDING_CAP + 1) {
+                    work[nwork++] = p->child_obj;
+                }
+            } else {
+                apply_path_to_event(NULL, &p->evt, full, flen);
+                ctx->reg_late_resolved++;
+                negam_ringbuf_push(ctx->rb, &p->evt);
+            }
+            reg_pending_clear(ctx, p);
+        }
+    }
+}
+
+/* Give up on entries older than ETW_REG_PENDING_NS: value writes go out with the value name
+ * only (as before), opens are dropped. */
+static void reg_pending_expire(etw_ctx_t *ctx, uint64_t now_ns, bool all) {
+    if (ctx->reg_pending_count == 0) {
+        return;
+    }
+    for (uint32_t i = 0; i < ETW_REG_PENDING_CAP; ++i) {
+        etw_reg_pending_t *p = &ctx->reg_pending[i];
+        if (p->kind == ETW_PEND_NONE ||
+            (!all && (now_ns < p->ts_ns || now_ns - p->ts_ns < ETW_REG_PENDING_NS))) {
+            continue;
+        }
+        if (p->kind == ETW_PEND_SET) {
+            ctx->reg_cache_misses++;
+            negam_ringbuf_push(ctx->rb, &p->evt);
+        }
+        reg_pending_clear(ctx, p);
+    }
+}
+
 /* CreateKey (1) / OpenKey (2): BaseObject, KeyObject, Status, Disposition, BaseName, RelativeName */
-static void reg_on_open(etw_ctx_t *ctx, PEVENT_RECORD record) {
+static void reg_on_open(etw_ctx_t *ctx, PEVENT_RECORD record, uint64_t ts_ns) {
     etw_payload_t pl = {(const uint8_t *)record->UserData, record->UserDataLength,
                         (record->EventHeader.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER) ? 4u : 8u};
     uint64_t base_obj = 0, key_obj = 0;
@@ -389,21 +535,16 @@ static void reg_on_open(etw_ctx_t *ctx, PEVENT_RECORD record) {
     } else {
         const etw_reg_entry_t *parent = reg_cache_get(ctx, base_obj);
         if (!parent) {
-            return; /* base key opened before tracing started: name unknown */
+            /* Parent not known (yet): its open may still be in another CPU's buffer.
+             * KeyObject addresses are reused, so drop any stale name for this one. */
+            reg_cache_forget(ctx, key_obj);
+            reg_pending_add(ctx, ETW_PEND_OPEN, base_obj, key_obj, ts_ns, rel, rlen, NULL);
+            return;
         }
         flen = reg_join(parent->name, parent->len, rel, rlen, full, sizeof(full));
     }
     reg_cache_put(ctx, key_obj, full, flen);
-}
-
-/* CloseKey (13): KeyObject first */
-static void reg_on_close(etw_ctx_t *ctx, PEVENT_RECORD record) {
-    etw_payload_t pl = {(const uint8_t *)record->UserData, record->UserDataLength,
-                        (record->EventHeader.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER) ? 4u : 8u};
-    uint64_t key_obj = 0;
-    if (payload_ptr(&pl, &key_obj)) {
-        reg_cache_del(ctx, key_obj);
-    }
+    reg_pending_resolve(ctx, key_obj);
 }
 
 static void apply_path_to_event(const etw_ctx_t *ctx, negam_event_t *evt,
@@ -685,16 +826,14 @@ static void WINAPI etw_event_callback(PEVENT_RECORD record) {
     } else if (guid_eq(prov, &GUID_KERNEL_REGISTRY)) {
         UCHAR ver = record->EventHeader.EventDescriptor.Version;
         if ((eid == 1 || eid == 2) && ver == 0) { /* CreateKey / OpenKey */
-            reg_on_open(ctx, record);
-            return;
-        }
-        if (eid == 13 && ver == 0) { /* CloseKey */
-            reg_on_close(ctx, record);
+            reg_on_open(ctx, record, evt.ts_ns);
+            reg_pending_expire(ctx, evt.ts_ns, false);
             return;
         }
         if (eid != 5) { /* SetValueKey */
             return;
         }
+        reg_pending_expire(ctx, evt.ts_ns, false);
 
         /* SetValueKey's KeyName is usually empty: resolve via the KeyObject cache */
         char full_reg[1024];
@@ -712,7 +851,6 @@ static void WINAPI etw_event_callback(PEVENT_RECORD record) {
         } else if (cached) {
             flen = reg_join(cached->name, cached->len, key_name, klen, full_reg, sizeof(full_reg));
         } else {
-            ctx->reg_cache_misses++;
             flen = reg_join(key_name, klen, NULL, 0, full_reg, sizeof(full_reg));
         }
         if (tdh_read_prop(record, L"ValueName", wbuf, sizeof(wbuf), &prop_len)) {
@@ -726,6 +864,11 @@ static void WINAPI etw_event_callback(PEVENT_RECORD record) {
         }
         evt.type = NEGAM_EVT_REG_WRITE;
         apply_path_to_event(NULL, &evt, full_reg, flen);
+        if (!cached && key_obj != 0 && !(klen > 0 && is_abs_reg_name(key_name, klen))) {
+            /* Key not known yet: hold the write until its OpenKey shows up (or times out) */
+            reg_pending_add(ctx, ETW_PEND_SET, key_obj, 0, evt.ts_ns, full_reg, flen, &evt);
+            return;
+        }
     } else {
         return;
     }
@@ -781,7 +924,8 @@ static int etw_start(negam_collector_t *self) {
     }
 
     /* Enable Process (0x10), File (0x0EB0), Network (IPv4|IPv6: 0x30),
-     * Registry (CloseKey 0x1 | SetValueKey 0x100 | CreateKey 0x1000 | OpenKey 0x2000) */
+     * Registry (SetValueKey 0x100 | CreateKey 0x1000 | OpenKey 0x2000). CloseKey is not
+     * used: with out-of-order delivery a close can overtake the write it follows. */
     EnableTraceEx2(ctx->session_handle, &GUID_KERNEL_PROCESS, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                    TRACE_LEVEL_INFORMATION, 0x10, 0, 0, NULL);
     EnableTraceEx2(ctx->session_handle, &GUID_KERNEL_FILE, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
@@ -789,7 +933,7 @@ static int etw_start(negam_collector_t *self) {
     EnableTraceEx2(ctx->session_handle, &GUID_KERNEL_NETWORK, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                    TRACE_LEVEL_INFORMATION, 0x30, 0, 0, NULL);
     EnableTraceEx2(ctx->session_handle, &GUID_KERNEL_REGISTRY, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-                   TRACE_LEVEL_INFORMATION, 0x3101, 0, 0, NULL);
+                   TRACE_LEVEL_INFORMATION, 0x3100, 0, 0, NULL);
 
     EVENT_TRACE_LOGFILEA logfile;
     memset(&logfile, 0, sizeof(logfile));
@@ -847,16 +991,18 @@ static void etw_stop(negam_collector_t *self) {
         negam_thread_join(ctx->thread);
         ctx->thread = NULL;
     }
+    reg_pending_expire(ctx, 0, true); /* callback thread is gone: send what is still waiting */
     if (!ctx->stats_printed) {
         ctx->stats_printed = 1;
         fprintf(stderr,
                 "[negam:etw] unresolved FileObject misses=%llu, paging writes skipped=%llu, "
-                "unresolved registry keys=%llu, SYN-retry connects=%llu, "
+                "unresolved registry keys=%llu (late-resolved %llu), SYN-retry connects=%llu, "
                 "connid fallbacks=%llu, inbound SMB accepts=%llu, "
                 "ignored inbound/unmatched sends=%llu\n",
                 (unsigned long long)ctx->file_cache_misses,
                 (unsigned long long)ctx->paging_writes_skipped,
                 (unsigned long long)ctx->reg_cache_misses,
+                (unsigned long long)ctx->reg_late_resolved,
                 (unsigned long long)ctx->conn_retries,
                 (unsigned long long)ctx->connid_fallbacks,
                 (unsigned long long)ctx->smb_accepts,
