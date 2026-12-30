@@ -121,16 +121,21 @@ static __always_inline void bpf_fill_path_detail(struct negam_bpf_event *e, cons
     if (len > 0 && p[0] != '/' && !(e->flags & NEGAM_FLAG_TMP_PATH)) {
         e->flags |= NEGAM_FLAG_REL_PATH;
     }
-    __u32 copy_len = len > 63 ? 63 : len;
-    __u32 off = len > 63 ? (len - 63) : 0;
-    if (off > 192) {
-        off = 192;
+    __u64 ulen = (__u64)len;
+    if (ulen > 255) {
+        ulen = 255;
     }
-    for (__u32 i = 0; i < 63; ++i) {
+    __u64 copy_len = ulen > 63 ? 63 : ulen;
+    __u64 off = ulen > 63 ? (ulen - 63) : 0;
+    for (__u64 i = 0; i < 63; ++i) {
         if (i >= copy_len) {
             break;
         }
-        e->detail[i] = p[(off + i) & 255];
+        __u64 idx = off + i;
+        /* Prevent clang from hoisting/eliding the 0xFF mask across a register split */
+        asm volatile("" : "+r"(idx));
+        idx &= 0xFFu;
+        e->detail[i] = p[idx];
     }
     e->detail_len = (__u16)copy_len;
 }
@@ -149,6 +154,10 @@ static __always_inline int is_noisy_pseudo_fs(const char *p) {
         return 1;
     }
     if (p[0] == '/' && p[1] == 's' && p[2] == 'y' && p[3] == 's') {
+        return 1;
+    }
+    if (p[0] == '/' && p[1] == 'r' && p[2] == 'u' && p[3] == 'n' && p[4] == '/' &&
+        p[5] == 'u' && p[6] == 'd' && p[7] == 'e' && p[8] == 'v' && p[9] == '/') {
         return 1;
     }
     return 0;

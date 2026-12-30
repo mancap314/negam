@@ -28,10 +28,10 @@
   - [ ] Run a 24h+ live ETW session on Windows 11 & Windows Server; measure real-world **FPR (alerts / host-day)** and curate default `allow_exe` entries
   - [ ] Correlate live Windows `ProcessAccess` (`GrantedAccess & 0x0010` `PROCESS_VM_READ`) for LSASS
 - [ ] **Linux eBPF Live Kernel Validation & Expansion**
-  - [ ] Validate `negam --mode ebpf` live on a real Linux 5.8+ kernel (load with `bpftool`/`libbpf`, verify 255-step hash loop, `tp_btf/sched_process_fork` thread filter, `::ffff:a.b.c.d` dual-stack dedup, and outbound-only `tcp_sendmsg`)
+  - [x] Validate `negam --mode ebpf` live on a real Linux 5.8+ kernel (validated on Debian 12 / Linux 6.1: all 13 hooks verified & attached, 255-step hash loop, `tp_btf/sched_process_fork` thread filter, `::ffff:a.b.c.d` dual-stack dedup, outbound-only `tcp_sendmsg`, `R001`–`R009` passing with `dropped=0`)
   - [ ] Resolve full paths (`d_path` / `bpf_d_path` or parent traversal) and capture `argv` in `handle_exec` so `R002` and `R012` work reliably on Linux
   - [ ] Hook `tcp_sendmsg` / `udp_sendmsg`, `tcp_v6_connect`, and legacy `rename`/`unlink` syscalls
-  - [ ] Normalize Linux eBPF timestamps to Unix epoch so Windows and Linux alerts align in SIEMs
+  - [x] Normalize Linux eBPF timestamps to Unix epoch so Windows and Linux alerts align in SIEMs
 - [ ] **Reproducible Public Benchmarks (`BENCHMARKS.md`)**
   - [ ] Script reproducing `negam_bench`, the 30-dataset OTRF suite, and a 24h benign baseline with transparent Recall, Precision, FPR, CPU%, and RAM numbers
 

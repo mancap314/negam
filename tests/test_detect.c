@@ -358,7 +358,31 @@ int main(void) {
         CHECK(negam_detect_eval(&det, &e, &alert) == false);
     }
 
+    /* 24. Regression: Linux Firefox cache2 and /run/udev churn must NOT trip R005/R009 */
+    {
+        char fp[160];
+        bool fired = false;
+        uint64_t t24 = t + 40000000000ULL;
+        for (int i = 0; i < 150; ++i) {
+            snprintf(fp, sizeof(fp),
+                     "/home/user/.cache/mozilla/firefox/abc.default-esr/cache2/entries/%08X", i);
+            e = make_evt(t24 + (uint64_t)i * 1000, NEGAM_EVT_FILE_DELETE, 760, 1,
+                         fp + strlen(fp) - 63);
+            e.flags = negam_classify_path_flags(fp, strlen(fp));
+            e.path_hash = negam_hash_path(fp, strlen(fp), 1);
+            fired |= negam_detect_eval(&det, &e, &alert);
+        }
+        for (int i = 0; i < 150; ++i) {
+            snprintf(fp, sizeof(fp), "/run/udev/links/device_%d/.lock", i);
+            e = make_evt(t24 + 200000 + (uint64_t)i * 1000, NEGAM_EVT_FILE_DELETE, 761, 1, fp);
+            e.flags = negam_classify_path_flags(fp, strlen(fp));
+            e.path_hash = negam_hash_path(fp, strlen(fp), 1);
+            fired |= negam_detect_eval(&det, &e, &alert);
+        }
+        CHECK(fired == false);
+    }
+
     negam_detect_destroy(&det);
-    printf("[test_detect] PASS (all 23 tests verified)\n");
+    printf("[test_detect] PASS (all 24 tests verified)\n");
     return 0;
 }

@@ -157,14 +157,15 @@ static bool is_persistence_path(const char *p, size_t len) {
     return false;
 }
 
-/* Application and browser caches: worthless to ransomware, but browsers delete and rewrite
- * thousands of entries at once. File ops here don't count towards R005/R009. */
+/* Application/browser caches and ephemeral udev runtime state: worthless to ransomware,
+ * but browsers and udevd churn entries rapidly. File ops here don't count towards R005/R009. */
 static bool is_cache_path(const char *p, size_t len) {
     return contains_icase(p, len, "\\cache\\") || contains_icase(p, len, "\\code cache\\") ||
            contains_icase(p, len, "\\gpucache\\") || contains_icase(p, len, "\\cachestorage\\") ||
            contains_icase(p, len, "\\scriptcache\\") || contains_icase(p, len, "\\inetcache\\") ||
            contains_icase(p, len, "\\cache_data\\") || contains_icase(p, len, "/.cache/") ||
-           contains_icase(p, len, "/cache/");
+           contains_icase(p, len, "/cache/") || contains_icase(p, len, "/cache2/") ||
+           contains_icase(p, len, "/run/udev/");
 }
 
 static bool is_os_service_manager(const char *exe_name) {

@@ -73,6 +73,9 @@ static size_t json_escape(char *dst, size_t dst_cap, const char *src, size_t src
     size_t w = 0;
     for (size_t i = 0; i < src_len && w + 2 < dst_cap; ++i) {
         unsigned char c = (unsigned char)src[i];
+        if (c == '\0') {
+            break;
+        }
         if (c == '"' || c == '\\') {
             dst[w++] = '\\';
             dst[w++] = (char)c;

@@ -9,7 +9,7 @@
 
 Negam watches process, file, network and registry activity through the operating system's own tracing facilities (eBPF on Linux, ETW on Windows). It applies a short list of readable behavioural rules and writes alerts as JSON Lines that you can forward to the SIEM you already run. It sends nothing to any vendor or cloud service.
 
-> **Status: alpha.** Negam has unit tests, regression tests and a benchmark harness, but it has **not yet been validated on production systems**. The Linux eBPF collector has not yet been run on a live kernel. False-positive rates are unmeasured. Don't rely on it as your only protection.
+> **Status: alpha.** Negam has unit tests, regression tests, a benchmark harness, and a live-validated Linux eBPF collector (Debian 12 / Linux 6.1, 13 hooks, `R001`–`R009` verified with `dropped=0`), but it has **not yet been validated on production systems**. Long-term false-positive rates are unmeasured. Don't rely on it as your only protection.
 
 ---
 
@@ -109,7 +109,7 @@ One JSON object per line, flushed immediately:
 {"kind":"alert","ts_ns":1767052800123456789,"rule":"R001_WEBSHELL_SPAWN","severity":"CRITICAL","title":"Web/service process spawned shell or interpreter","pid":4242,"ppid":4100,"exe":"sh","parent":"nginx","risk":80,"contained":false,"detail":"/usr/bin/sh"}
 ```
 
-Timestamps are Unix epoch nanoseconds on Windows and nanoseconds since boot on Linux (eBPF).
+Timestamps are Unix epoch nanoseconds on both Linux (eBPF) and Windows (ETW).
 
 ---
 
@@ -202,14 +202,13 @@ The regression tests cover PID reuse, `exec`/daemonize/fork-exec taint tracking,
 
 Being explicit about these is part of the project's approach.
 
-- **Not validated in production.** No measured false-positive rate yet. The eBPF collector hasn't been loaded on a live kernel.
+- **Not validated in production.** Long-term false-positive rates are not yet measured (24-hour stability runs are next).
 - **No self-protection.** A local administrator or root can stop Negam.
 - **Name-based rules can be evaded** by copying or renaming a binary (for example a shell under another name).
 - **Linux:** file paths for open/unlink/rename events are recorded as passed to the system call (relative paths aren't resolved yet).
 - **Windows:** no command lines from ETW (R012). Registry key names come from a cache of key opens, so writes through a key handle opened before Negam started are reported with the value name only (counted as `unresolved registry keys` at exit). Connects to closed ports (answered by RST) are invisible to ETW; filtered ports are seen through SYN retries. Paging writes (cache-manager flushes, memory-mapped file writes) are ignored, so ransomware that encrypts only through mapped views is seen by its renames and deletes, not its writes.
 - **Network (R006):** only TCP sends on outbound connections opened *after* Negam starts are counted (UDP/QUIC, DNS tunnelling, and pre-existing connections are not counted yet).
 - **Detection windows are fixed, not sliding.** Activity split across a window boundary can stay under a threshold.
-- **Alert timestamps** use different clocks on Linux and Windows.
 
 ## Roadmap
 

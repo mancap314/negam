@@ -1,5 +1,9 @@
 #if !defined(_WIN32)
 
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "negam/collector.h"
 #include "negam/hash.h"
 #include "negam/platform.h"
@@ -21,6 +25,7 @@ typedef struct {
 #if defined(NEGAM_HAVE_LIBBPF)
     struct bpf_object *obj;
     struct ring_buffer *bpf_rb;
+    int64_t ts_offset_ns;
 #endif
 } ebpf_ctx_t;
 
@@ -37,6 +42,19 @@ static int handle_bpf_event(void *ctx_ptr, void *data, size_t size) {
     }
     const negam_event_t *raw = (const negam_event_t *)data;
     negam_event_t evt = *raw;
+    /* Normalize bpf_ktime_get_ns() (CLOCK_MONOTONIC) to Unix epoch nanoseconds */
+    if (evt.ts_ns > 0) {
+        int64_t adjusted = (int64_t)evt.ts_ns + ctx->ts_offset_ns;
+        if (adjusted > 0) {
+            evt.ts_ns = (uint64_t)adjusted;
+        }
+    }
+    /* Clamp NUL-padded comm strings (bpf_get_current_comm sets detail_len=16) */
+    if (evt.detail_len >= NEGAM_DETAIL_CAP) {
+        evt.detail_len = NEGAM_DETAIL_CAP - 1;
+    }
+    evt.detail_len = (uint16_t)strnlen(evt.detail, evt.detail_len);
+    evt.detail[evt.detail_len] = '\0';
     /*
      * Only resolve /proc/<pid>/exe when the kernel explicitly flagged a relative path
      * (NEGAM_FLAG_REL_PATH), and verify the basename still matches so a fast exec race
@@ -131,6 +149,10 @@ static int ebpf_start(negam_collector_t *self) {
     if (!ctx->bpf_rb) {
         return -1;
     }
+
+    uint64_t mono_ns = negam_clock_monotonic_ns();
+    uint64_t real_ns = negam_clock_realtime_ns();
+    ctx->ts_offset_ns = (int64_t)(real_ns - mono_ns);
 
     negam_atomic_store_relaxed(&ctx->running, 1);
     ctx->thread = negam_thread_create(ebpf_worker, ctx);

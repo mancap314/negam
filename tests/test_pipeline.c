@@ -6,6 +6,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(cond)                                                            \
     do {                                                                       \
@@ -69,6 +70,30 @@ int main(void) {
     negam_sink_close(&sink);
     remove(tmp_out);
     negam_ringbuf_destroy(&rb);
+
+    /* Regression: NUL-padded detail buffers (e.g. bpf_get_current_comm) must not emit '?' */
+    {
+        const char *nul_out = "test_pipeline_nul.jsonl";
+        negam_sink_t ns;
+        CHECK(negam_sink_init(&ns, nul_out) == 0);
+        negam_event_t ne;
+        memset(&ne, 0, sizeof(ne));
+        ne.type = NEGAM_EVT_NET_CONNECT;
+        ne.pid = 42;
+        memcpy(ne.detail, "nc", 3);
+        ne.detail_len = 16;
+        CHECK(negam_sink_write_event(&ns, &ne) == 0);
+        negam_sink_close(&ns);
+
+        FILE *fp = fopen(nul_out, "rb");
+        CHECK(fp != NULL);
+        char line[512];
+        CHECK(fgets(line, sizeof(line), fp) != NULL);
+        fclose(fp);
+        remove(nul_out);
+        CHECK(strstr(line, "\"detail\":\"nc\"") != NULL);
+        CHECK(strstr(line, "?") == NULL);
+    }
 
     printf("[test_pipeline] PASS (consumed=%" PRIu64 " dropped=%" PRIu64 " in %.3fs)\n",
            consumed, st.dropped, sec);
